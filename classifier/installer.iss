@@ -7,6 +7,17 @@
 ; Prérequis pour compiler CE script : Inno Setup (gratuit) — https://jrsoftware.org/isinfo.php
 ; Compilation : ISCC.exe installer.iss   (ou "Build" dans l'app Inno Setup)
 ; Attend que "dist\RallyeClassifier\" existe déjà (résultat de build_windows_exe.bat).
+;
+; StageDir : certains fichiers de licences de torch ont des chemins TRES
+; profonds (torch-2.13.0.dist-info\licenses\third_party\...\LICENSE). Combine
+; a un chemin de build deja long (ex: checkout GitHub Actions), ca depasse la
+; limite Windows de 260 caracteres et ISCC plante avec "system cannot find the
+; path specified". Par defaut on compile depuis "dist\RallyeClassifier"
+; (chemin local, generalement court) ; en CI, on passe un chemin racine court
+; via /DStageDir=C:\rc\RallyeClassifier pour rester sous la limite.
+#ifndef StageDir
+  #define StageDir "dist\RallyeClassifier"
+#endif
 
 #define MyAppName "RallyeClassifier"
 #define MyAppVersion "1.0"
@@ -36,7 +47,7 @@ Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 
 [Files]
 ; Recopie tout le contenu du build PyInstaller (exe + dossier _internal + modeles).
-Source: "dist\RallyeClassifier\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

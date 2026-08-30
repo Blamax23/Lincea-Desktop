@@ -93,8 +93,19 @@ jobs:
         run: choco install innosetup -y --no-progress
         shell: pwsh
 
+      - name: Copier le build vers un chemin court (limite Windows 260 caracteres)
+        # Le checkout GitHub Actions cree un chemin deja long
+        # (D:\a\<repo>\<repo>\classifier\dist\...) ; combine aux chemins tres
+        # profonds des licences de torch (torch-2.13.0.dist-info\licenses\
+        # third_party\...\LICENSE), ca depasse 260 caracteres et Inno Setup
+        # plante a la compression avec "system cannot find the path specified".
+        run: |
+          New-Item -ItemType Directory -Force -Path C:\rc | Out-Null
+          Copy-Item -Path 'dist\RallyeClassifier' -Destination 'C:\rc\RallyeClassifier' -Recurse -Force
+        shell: pwsh
+
       - name: Compiler l'installateur (RallyeClassifierSetup.exe)
-        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss'
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DStageDir=C:\rc\RallyeClassifier installer.iss'
         shell: pwsh
 
       - name: Publier le zip (secours)
