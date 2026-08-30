@@ -1,0 +1,45 @@
+# Environnements Python
+classifier/.venv/
+classifier/.venv_build_exe/
+ARDesktop/.venv/
+ARDesktop/.venv_build_exe/
+.venv311/
+**/__pycache__/
+*.pyc
+
+# Artefacts de build
+classifier/build/
+classifier/dist/
+classifier/src/bin/            # ffmpeg est retelecharge par le build/CI
+ARDesktop/build/
+ARDesktop/dist/
+ARDesktop/src/bin/
+
+# Journaux et secrets reels
+*.log
+.env
+classifier/.env
+ARDesktop/.env
+
+# Modeles exportes (regenerables)
+classifier/src/models/*.mlpackage/
+classifier/src/models/*.export.json
+classifier/src/models/*_openvino_model/
+classifier/src/models/*.onnx
+ARDesktop/src/models/*.mlpackage/
+ARDesktop/src/models/*.export.json
+ARDesktop/src/models/*_openvino_model/
+ARDesktop/src/models/*.onnx
+
+# adrille-rallye a deja son propre depot git (nested repo) -> pas duplique ici
+adrille-rallye/
+
+# Zip stale/regenerable (le vrai artefact est produit par la CI desormais)
+ARDesktop.zip
+
+# Divers
+.DS_Store
+node_modules/
+Test/
+new/
+data/

@@ -1,0 +1,2 @@
+classifier/src/models/*.pt filter=lfs diff=lfs merge=lfs -text
+ARDesktop/src/models/*.pt filter=lfs diff=lfs merge=lfs -text

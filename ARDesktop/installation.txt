@@ -1,0 +1,109 @@
+=========================================================
+ ADRILLE RALLYE — Guide d'installation (Windows)
+=========================================================
+
+Ce guide t'explique tout, depuis la réception du fichier jusqu'au
+premier lancement de l'application. Ça prend 2 minutes.
+
+
+ÉTAPE 1 : Récupérer le fichier
+--------------------------------
+Tu dois avoir reçu un fichier qui s'appelle :
+
+    RallyeClassifierSetup.exe
+
+Si tu ne l'as pas, demande-le à Maxime.
+
+Enregistre-le où tu veux (le Bureau, c'est bien) — ce n'est PAS
+l'application elle-même, c'est son installateur : une fois utilisé,
+tu peux le supprimer.
+
+
+ÉTAPE 2 : Installer
+------------------------------------
+   1. Double-clique sur "RallyeClassifierSetup.exe"
+   2. Il est possible qu'un message bleu apparaisse, du genre
+      "Windows a protégé votre ordinateur". C'est NORMAL — ça
+      arrive parce que l'application n'est pas encore "signée"
+      officiellement (un certificat payant), mais elle n'est pas
+      dangereuse.
+        - Clique sur "Informations complémentaires" (petit texte gris)
+        - Un bouton "Exécuter quand même" apparaît en bas
+        - Clique dessus
+   3. Windows va te demander l'autorisation ("Voulez-vous autoriser
+      cette application à apporter des modifications ?") — clique
+      sur "Oui". C'est normal, l'installateur en a besoin pour se
+      placer au bon endroit et se protéger lui-même de l'antivirus
+      (voir plus bas).
+   4. Suis l'assistant : "Suivant" > "Suivant" > "Installer" >
+      "Terminer". Tu peux laisser les options par défaut.
+
+C'est tout. L'installateur crée automatiquement :
+   - Un raccourci sur le Bureau
+   - Un raccourci dans le menu Démarrer
+   - Une entrée dans "Applications" (Windows) pour pouvoir
+     désinstaller proprement plus tard si besoin
+
+Il configure aussi automatiquement l'antivirus Windows Defender
+pour ne pas bloquer l'application par erreur (plus besoin de le
+faire à la main).
+
+
+ÉTAPE 3 : Lancer l'application
+----------------------------------
+Double-clique sur l'icône "RallyeClassifier" (Bureau ou menu
+Démarrer). L'application démarre, tu peux l'utiliser normalement.
+
+
+=========================================================
+ PROBLÈME COURANT : erreur au lancement
+=========================================================
+
+Si un jour, en ouvrant l'application, tu vois un message
+d'erreur qui ressemble à ça :
+
+    Failed to load Python DLL '...\_internal\python311.dll'
+    LoadLibrary: Le module spécifié est introuvable.
+
+Pas de panique. Ce n'est PAS un virus, ce n'est PAS de ta faute,
+et ce n'est PAS cassé de façon définitive.
+
+QUE S'EST-IL PASSÉ ?
+Ton antivirus (Windows Defender) a supprimé par erreur un fichier
+dont l'application a besoin pour démarrer. C'est un "faux
+positif" : il a cru, à tort, que ce fichier était dangereux, alors
+qu'il fait juste partie normale du programme. L'installateur a
+normalement déjà réglé ça (ÉTAPE 2, point "Windows va te demander
+l'autorisation"). Si l'erreur apparaît quand même, c'est que
+l'antivirus a été réactivé/modifié entre-temps (mise à jour
+Windows, changement de politique d'entreprise, etc.).
+
+COMMENT RÉPARER :
+
+   1. Ouvre "Sécurité Windows" (bouton Windows en bas à gauche,
+      puis tape "Sécurité Windows")
+   2. "Protection contre les virus et menaces" > "Gérer les
+      paramètres" > "Exclusions" > "Ajouter ou supprimer des
+      exclusions"
+   3. "Ajouter une exclusion" > "Dossier"
+   4. Sélectionne le dossier d'installation, en général :
+        C:\Program Files\RallyeClassifier
+   5. Désinstalle puis réinstalle l'application (double-clique à
+      nouveau sur RallyeClassifierSetup.exe, ou utilise l'icône
+      "Désinstaller RallyeClassifier" dans le menu Démarrer puis
+      relance l'installateur) pour restaurer les fichiers
+      manquants.
+
+Si tu n'as plus le fichier RallyeClassifierSetup.exe d'origine,
+demande-le à Maxime.
+
+
+SI RIEN NE MARCHE
+--------------------
+Envoie un message à Maxime avec :
+   - Une capture d'écran de l'erreur exacte
+   - Si possible, une capture de "Historique des protections"
+     dans Sécurité Windows > Protection contre les virus et
+     menaces (ça montre ce que l'antivirus a supprimé)
+
+Il pourra régler ça à distance sans problème.

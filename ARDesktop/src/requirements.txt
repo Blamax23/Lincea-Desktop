@@ -1,0 +1,15 @@
+customtkinter==6.0.0
+opencv-python==4.13.0.92
+opencv-contrib-python==4.10.0.84
+ultralytics==8.4.81
+paddleocr==3.7.0
+# IMPORTANT : paddleocr n'installe PAS les dependances OCR de paddlex
+# (pyclipper, shapely, python-bidi, pypdfium2...). Sans cet extra, PaddleX
+# leve "A dependency error occurred during pipeline creation" au lancement.
+paddlex[ocr]==3.7.2
+paddlepaddle==3.3.1
+pdfplumber
+google-genai
+# Accélération (export modèle compilé, précision identique) :
+coremltools; sys_platform == "darwin"   # CoreML / Neural Engine (Mac Apple Silicon)
+openvino; sys_platform != "darwin"      # OpenVINO (CPU Intel, Windows/Linux)
