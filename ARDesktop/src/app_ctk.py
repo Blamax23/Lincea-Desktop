@@ -1339,7 +1339,7 @@ class ReviewPage(ctk.CTkFrame):
         actions.grid(row=4, column=0, sticky="ew", padx=10, pady=6)
         actions.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(actions, text="Déplacer vers le numéro :").grid(row=0, column=0, sticky="w")
-        self.move_combo = ctk.CTkComboBox(actions, values=[], state="readonly")
+        self.move_combo = ctk.CTkComboBox(actions, values=[])
         self.move_combo.grid(row=1, column=0, sticky="ew", pady=(2, 6))
         ctk.CTkButton(actions, text="Déplacer le clip", command=self._move_clip).grid(
             row=2, column=0, sticky="ew", pady=2)
