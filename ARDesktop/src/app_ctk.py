@@ -325,14 +325,9 @@ class ClassifyPage(ctk.CTkFrame):
         self.model_menu.grid(row=0, column=0, sticky="ew", padx=(0, 6))
         ctk.CTkButton(mrow, text="↻", width=36,
                       command=self._refresh_models).grid(row=0, column=1)
-        ctk.CTkLabel(io, text="Méthode OCR").grid(row=3, column=0, sticky="w", padx=12, pady=6)
-        self.ocr_menu = ctk.CTkOptionMenu(io, values=list(OCR_CHOICES.keys()),
-                                          command=lambda _=None: self._update_estimate())
-        self.ocr_menu.set(OCR_DEFAULT_LABEL)
-        self.ocr_menu.grid(row=3, column=1, sticky="w", padx=12, pady=6)
         self.estimate_label = ctk.CTkLabel(io, text="", text_color="gray",
                                            font=("Segoe UI", 11), anchor="w")
-        self.estimate_label.grid(row=4, column=0, columnspan=3, sticky="w", padx=12, pady=(0, 6))
+        self.estimate_label.grid(row=3, column=0, columnspan=3, sticky="w", padx=12, pady=(0, 6))
 
         # ═══ BLOC 1 — Paramètres principaux (toujours visibles) ═══
         b1 = ctk.CTkFrame(settings, fg_color=("gray92", "gray17"))
@@ -666,11 +661,7 @@ class ClassifyPage(ctk.CTkFrame):
         return sec, "estimé"
 
     def _update_estimate(self, *_):
-        ocr_key = OCR_CHOICES.get(self.ocr_menu.get(), "mobile")
-        if ocr_key == "vlm":
-            self.estimate_label.configure(
-                text="⚠️ Vision LLM pas encore disponible — facturation à brancher.")
-            return
+        ocr_key = "server"
         sec, source = self._estimate_seconds(ocr_key, self._current_imgsz())
         self.estimate_label.configure(
             text=f"⏱ ≈ {human_duration(sec)} / vidéo · {source}")
@@ -735,11 +726,7 @@ class ClassifyPage(ctk.CTkFrame):
         if not model_file.exists():
             self._log("ERREUR: aucun modèle .pt sélectionné")
             return
-        ocr_key = OCR_CHOICES.get(self.ocr_menu.get(), "mobile")
-        if ocr_key == "vlm":
-            self._log("Vision LLM pas encore disponible (facturation à brancher). "
-                      "Choisis « OCR Mobile » ou « OCR Server ».")
-            return
+        ocr_key = "server"
         output_path.mkdir(parents=True, exist_ok=True)
 
         # Le "pas de frames" fixe n'est plus exposé : l'UI pilote la cadence via
@@ -1809,9 +1796,7 @@ class HelpPage(ctk.CTkFrame):
          "voiture trouvé.\n"
          "• Modèle : le modèle d'intelligence artificielle utilisé pour "
          "reconnaître les numéros (choisis-en un dans la liste ; le bouton ↻ "
-         "rafraîchit la liste si tu viens d'ajouter un modèle).\n"
-         "• Méthode OCR : la technique de lecture du texte sur le numéro. Le "
-         "réglage par défaut convient à la grande majorité des cas."),
+         "rafraîchit la liste si tu viens d'ajouter un modèle)."),
 
         ("1 · Classer — Paramètres principaux",
          "• Images analysées / seconde : combien d'images par seconde de vidéo "
