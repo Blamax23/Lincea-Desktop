@@ -360,18 +360,26 @@ class ClassifyPage(ctk.CTkFrame):
         ctk.CTkCheckBox(b1, text="Reprendre si interrompu", variable=self.resume).grid(
             row=2, column=2, columnspan=2, sticky="w", padx=4, pady=4)
 
+        # Sous-bloc "Liste des engagés" : separe visuellement du reste (ligne +
+        # petit intitule) tout en restant dans le meme compartiment (b1).
+        ctk.CTkFrame(b1, height=1, fg_color=("gray75", "gray30")).grid(
+            row=4, column=0, columnspan=4, sticky="ew", padx=12, pady=(10, 8))
+        ctk.CTkLabel(b1, text="LISTE DES ENGAGÉS", text_color="gray",
+                     font=("Segoe UI", 11, "bold")).grid(
+            row=5, column=0, columnspan=4, sticky="w", padx=12, pady=(0, 4))
+
         self.startlist_path = ""
         self.startlist_strict = ctk.BooleanVar(value=False)
         ctk.CTkButton(b1, text="Liste des engagés…", width=150,
-                      command=self._pick_startlist).grid(row=4, column=0, columnspan=2,
+                      command=self._pick_startlist).grid(row=6, column=0, columnspan=2,
                                                          sticky="w", padx=12, pady=4)
         self.startlist_label = ctk.CTkLabel(b1, text="Aucune liste", text_color="gray")
-        self.startlist_label.grid(row=4, column=2, sticky="w", padx=4, pady=4)
+        self.startlist_label.grid(row=6, column=2, sticky="w", padx=4, pady=4)
         outline_button(b1, "Retirer", self._clear_startlist, width=70).grid(
-            row=4, column=3, sticky="w", pady=4)
+            row=6, column=3, sticky="w", pady=4)
         ctk.CTkCheckBox(b1, text="Mode strict",
                         variable=self.startlist_strict).grid(
-            row=5, column=0, columnspan=4, sticky="w", padx=12, pady=(0, 12))
+            row=7, column=0, columnspan=4, sticky="w", padx=12, pady=(0, 12))
 
         # ═══ BLOC 2 — Paramètres avancés (replié) ═══
         self.adv_btn, self.adv_frame = self._collapsible(settings, "Paramètres avancés")
@@ -1271,8 +1279,6 @@ class ReviewPage(ctk.CTkFrame):
         self.folder_label.grid(row=0, column=1, sticky="w", padx=6)
         ctk.CTkButton(bar, text="Depuis le dernier tri", width=150,
                       command=self._load_from_classify).grid(row=0, column=2, padx=6)
-        ctk.CTkButton(bar, text="📄 Exporter le récap CSV", width=180, fg_color="gray35",
-                      command=self._export_recap).grid(row=0, column=3, padx=6)
         ctk.CTkButton(bar, text="↻", width=40, command=self._refresh).grid(row=0, column=4, padx=(6, 10))
 
         # Zone principale : 3 colonnes (numéros | clips | aperçu+actions)
@@ -1333,7 +1339,7 @@ class ReviewPage(ctk.CTkFrame):
         actions.grid(row=4, column=0, sticky="ew", padx=10, pady=6)
         actions.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(actions, text="Déplacer vers le numéro :").grid(row=0, column=0, sticky="w")
-        self.move_combo = ctk.CTkComboBox(actions, values=[])
+        self.move_combo = ctk.CTkComboBox(actions, values=[], state="readonly")
         self.move_combo.grid(row=1, column=0, sticky="ew", pady=(2, 6))
         ctk.CTkButton(actions, text="Déplacer le clip", command=self._move_clip).grid(
             row=2, column=0, sticky="ew", pady=2)
@@ -1343,11 +1349,8 @@ class ReviewPage(ctk.CTkFrame):
                       hover_color="#a33", command=self._delete_folder).grid(
             row=4, column=0, sticky="ew", pady=(8, 2))
 
-        ctk.CTkButton(col2, text="Publier sur la plateforme →", height=40,
-                      font=("Segoe UI", 14, "bold"), command=self._publish).grid(
-            row=5, column=0, sticky="ew", padx=10, pady=(16, 6))
         self.status = ctk.CTkLabel(col2, text="", text_color="gray", wraplength=260)
-        self.status.grid(row=6, column=0, sticky="w", padx=10, pady=(0, 8))
+        self.status.grid(row=5, column=0, sticky="w", padx=10, pady=(16, 8))
 
     # ── Chargement du dossier ────────────────────────────────────────────
     def _pick_folder(self):
@@ -1626,13 +1629,53 @@ class ReviewPage(ctk.CTkFrame):
         widget.bind("<Button-4>", _on_wheel, add=True)
         widget.bind("<Button-5>", _on_wheel, add=True)
 
+    def _ask_folder_name(self):
+        """Petite popup modale (pas plein ecran, contrairement a CTkInputDialog
+        qui s'ouvre en grand sur certains setups) pour saisir un nom de dossier."""
+        popup = ctk.CTkToplevel(self)
+        popup.title("Nouveau dossier")
+        popup.geometry("320x150")
+        popup.resizable(False, False)
+        popup.transient(self.winfo_toplevel())
+        popup.grab_set()
+
+        result = {"value": None}
+
+        ctk.CTkLabel(popup, text="Nom du nouveau numéro (ex: 42, 0B) :").pack(padx=16, pady=(18, 6), anchor="w")
+        entry = ctk.CTkEntry(popup)
+        entry.pack(padx=16, pady=(0, 14), fill="x")
+        entry.focus_set()
+
+        def submit(_event=None):
+            result["value"] = entry.get().strip()
+            popup.destroy()
+
+        def cancel():
+            popup.destroy()
+
+        btn_row = ctk.CTkFrame(popup, fg_color="transparent")
+        btn_row.pack(padx=16, fill="x")
+        btn_row.grid_columnconfigure((0, 1), weight=1)
+        ctk.CTkButton(btn_row, text="Annuler", fg_color="gray35", hover_color="gray25",
+                      command=cancel).grid(row=0, column=0, sticky="ew", padx=(0, 6))
+        ctk.CTkButton(btn_row, text="Créer", command=submit).grid(row=0, column=1, sticky="ew", padx=(6, 0))
+        entry.bind("<Return>", submit)
+        popup.bind("<Escape>", lambda e: cancel())
+
+        popup.update_idletasks()
+        px = self.winfo_toplevel().winfo_x() + (self.winfo_toplevel().winfo_width() - popup.winfo_width()) // 2
+        py = self.winfo_toplevel().winfo_y() + (self.winfo_toplevel().winfo_height() - popup.winfo_height()) // 2
+        popup.geometry(f"+{px}+{py}")
+
+        popup.wait_window()
+        return result["value"]
+
     def _create_folder(self):
         """Crée un nouveau dossier-numéro vide dans la sortie (ex: pour y déplacer des clips)."""
         if not self.output_dir or not self.output_dir.exists():
             self.status.configure(text="Charge d'abord un dossier de sortie.")
             return
-        dialog = ctk.CTkInputDialog(text="Nom du nouveau numéro (ex: 42, 0B) :", title="Nouveau dossier")
-        name = dialog.get_input()
+        name = self._ask_folder_name()
         if not name:
             return
         name = name.strip()
@@ -1752,35 +1795,186 @@ class HelpPage(ctk.CTkFrame):
     SECTIONS = [
         ("🏁 En bref",
          "L'application trie automatiquement tes vidéos de rallye par numéro de "
-         "voiture, te laisse vérifier le résultat, puis génère un montage. "
-         "Tout se passe en local, sans internet."),
-        ("1 · Classer",
-         "Choisis le dossier des vidéos, un dossier de sortie et un modèle, puis "
-         "« Démarrer le tri ». Chaque vidéo est analysée : la voiture est détectée, "
-         "son numéro lu, et la vidéo est rangée dans un dossier au nom du numéro. "
-         "Les cas incertains vont dans _A_VERIFIER, les échecs dans _SANS_RESULTAT."),
-        ("Réglages utiles",
-         "• Images analysées / seconde : plus haut = plus précis mais plus lent "
-         "(0 = automatique).\n"
-         "• Ranger les vidéos : copie chaque vidéo dans le dossier de son numéro.\n"
-         "• Reprendre si interrompu : relancer reprend là où ça s'était arrêté.\n"
-         "• Liste des engagés : améliore la fiabilité en validant les numéros connus.\n"
-         "• Multi-passages : pour une caméra fixe qui filme plusieurs voitures."),
-        ("2 · Vérifier",
-         "Ouvre le dossier de sortie, parcours les numéros et corrige à la main les "
-         "clips mal classés (surtout _A_VERIFIER). Tu peux exporter un récapitulatif "
-         "CSV reflétant l'état final."),
-        ("3 · Montage",
-         "Choisis l'ordre des vidéos : l'app coupe automatiquement chaque plan autour "
-         "du passage de la voiture et ajoute une carte de présentation au début."),
-        ("🤖 Review IA",
-         "Une IA revérifie le classement et corrige les erreurs. Le modèle se choisit "
-         "dans le bloc Review IA ; la clé est incluse dans l'abonnement."),
+         "voiture, te laisse vérifier et corriger le résultat, puis génère un "
+         "montage titré. Tout se passe en local sur ton ordinateur : aucune "
+         "vidéo n'est envoyée sur internet.\n\n"
+         "Trois étapes, dans l'ordre : 1 · Classer → 2 · Vérifier → 3 · Montage. "
+         "Chaque étape se retrouve dans le menu à gauche, exactement dans cet "
+         "ordre."),
+
+        ("1 · Classer — Entrées / sortie / modèle",
+         "• Vidéos en entrée : le dossier qui contient tes fichiers bruts, pas "
+         "encore triés. Le bouton « … » ouvre l'explorateur de fichiers.\n"
+         "• Dossier de sortie : où l'app va créer un sous-dossier par numéro de "
+         "voiture trouvé.\n"
+         "• Modèle : le modèle d'intelligence artificielle utilisé pour "
+         "reconnaître les numéros (choisis-en un dans la liste ; le bouton ↻ "
+         "rafraîchit la liste si tu viens d'ajouter un modèle).\n"
+         "• Méthode OCR : la technique de lecture du texte sur le numéro. Le "
+         "réglage par défaut convient à la grande majorité des cas."),
+
+        ("1 · Classer — Paramètres principaux",
+         "• Images analysées / seconde : combien d'images par seconde de vidéo "
+         "sont regardées. Plus haut = plus précis mais plus lent (0 = "
+         "automatique, l'app choisit pour toi).\n"
+         "• Ranger les vidéos : coche pour que chaque vidéo soit effectivement "
+         "copiée (ou déplacée) dans le dossier de son numéro. Décoche pour "
+         "juste obtenir un résultat sans rien déplacer.\n"
+         "• Déplacer au lieu de copier : si coché, le fichier original est "
+         "déplacé (retiré du dossier d'entrée) plutôt que copié.\n"
+         "• Reprendre si interrompu : si tu arrêtes le tri en cours de route ou "
+         "que ça plante, relancer reprend exactement où ça s'était arrêté, sans "
+         "retraiter ce qui est déjà fait."),
+
+        ("1 · Classer — Liste des engagés",
+         "Ce sous-bloc (séparé par une ligne, en bas de « Paramètres "
+         "principaux ») sert à donner à l'app la liste officielle des numéros "
+         "engagés sur l'épreuve, pour l'aider à mieux lire les numéros "
+         "ambigus.\n"
+         "• Liste des engagés… : charge un fichier (CSV, PDF ou texte) "
+         "contenant les numéros. Une fois chargée, son nom s'affiche à côté du "
+         "bouton.\n"
+         "• Retirer : enlève la liste chargée (le tri se passe alors sans elle).\n"
+         "• Mode strict : si coché, un numéro qui n'est PAS dans la liste est "
+         "automatiquement considéré comme suspect (même si l'IA l'a bien lu) — "
+         "à activer seulement si tu es sûr que la liste est complète et à jour."),
+
+        ("1 · Classer — Paramètres avancés (repliable)",
+         "Section technique, à ne toucher que si le tri par défaut n'est pas "
+         "assez précis ou trop lent. Clique sur « ▸ Paramètres avancés » pour "
+         "l'ouvrir.\n"
+         "• Résolution YOLO : taille d'image utilisée pour détecter la voiture. "
+         "Plus haut = mieux pour les voitures lointaines/petites, mais plus "
+         "lent.\n"
+         "• Crops lus / passage : combien d'images de la voiture sont "
+         "analysées avant de décider du numéro. Plus haut = plus fiable mais "
+         "plus lent.\n"
+         "• Confiance YOLO min : en dessous de ce seuil, une détection de "
+         "voiture est ignorée (évite les faux positifs).\n"
+         "• Confiance OCR min : en dessous de ce seuil, une lecture de numéro "
+         "est ignorée.\n"
+         "• Netteté min : les images trop floues sont écartées avant lecture.\n"
+         "• Frames mini fiable : nombre minimum d'images où le même numéro doit "
+         "être vu pour être considéré comme fiable (sinon → _A_VERIFIER).\n"
+         "• Préréglages Rapide / Équilibré / Précis : remplissent tous les "
+         "champs ci-dessus d'un coup selon le compromis vitesse/précision "
+         "voulu.\n"
+         "• 🔍 Auto-détection : laisse l'app choisir les réglages selon la "
+         "puissance de ton ordinateur (fait automatiquement au démarrage).\n"
+         "• Arrêt anticipé : arrête l'analyse d'un passage dès qu'un numéro est "
+         "lu avec une confiance très élevée, pour gagner du temps sur les cas "
+         "évidents.\n"
+         "• Variantes OCR réduites : accélère la lecture en testant moins de "
+         "variantes d'image par crop (légère perte de précision possible).\n"
+         "• Activer la détection OCR : mode alternatif de lecture, désactivé "
+         "par défaut — laisse décoché sauf indication contraire.\n"
+         "• Mode diagnostic : enregistre des informations techniques "
+         "supplémentaires (utile uniquement pour déboguer un problème avec "
+         "Maxime)."),
+
+        ("1 · Classer — Multi-passages (repliable)",
+         "À utiliser quand une seule vidéo filme PLUSIEURS voitures qui passent "
+         "l'une après l'autre devant une caméra fixe (ex : 2h de plan fixe sur "
+         "un point de passage).\n"
+         "• Activer le multi-passages : coché, l'app découpe la vidéo en "
+         "plusieurs passages (un par voiture) au lieu de la traiter comme une "
+         "seule voiture.\n"
+         "• Écart entre passages (secondes) : durée de silence (aucune voiture "
+         "visible) qui sépare deux passages différents.\n"
+         "• Frames mini par passage : nombre minimum d'images nécessaires pour "
+         "qu'un passage soit pris en compte (évite de créer un faux passage "
+         "pour un mouvement parasite).\n"
+         "• Marge des clips (secondes) : durée ajoutée avant/après chaque "
+         "passage quand l'app découpe le clip correspondant."),
+
+        ("1 · Classer — Review IA",
+         "Une intelligence artificielle (Gemini) revérifie automatiquement les "
+         "cas douteux après le tri, et corrige ceux qu'elle est sûre d'avoir "
+         "mieux lus que l'OCR classique.\n"
+         "• Lancer la review IA automatiquement après le tri : coche pour "
+         "l'enchaîner directement à la fin du tri, sans action supplémentaire.\n"
+         "• Modèle IA : choisis le modèle d'IA utilisé pour cette vérification. "
+         "Inclus dans l'abonnement, aucune clé à configurer toi-même.\n"
+         "Tu peux aussi la lancer plus tard, séparément, avec le bouton "
+         "« 🤖 Lancer la review IA » à droite."),
+
+        ("1 · Classer — Démarrer / pendant le tri",
+         "• Démarrer le tri : lance le traitement avec les réglages "
+         "ci-dessus.\n"
+         "• Arrêter : interrompt le tri en cours (tu pourras reprendre plus "
+         "tard grâce à « Reprendre si interrompu »).\n"
+         "À droite : une barre de progression, un chronomètre, et un journal "
+         "détaillé de ce que fait l'app en direct. Les boutons "
+         "« 📂 Vérifier ce dossier » et « 🤖 Lancer la review IA » permettent "
+         "d'enchaîner sans ressaisir le dossier de sortie.\n"
+         "À la fin, une fenêtre récapitule le nombre de vidéos classées avec "
+         "succès, celles à vérifier manuellement, et propose d'ouvrir "
+         "directement le dossier « à vérifier » s'il y en a."),
+
+        ("2 · Vérifier — Charger un dossier",
+         "• Charger un dossier… : ouvre n'importe quel dossier de sortie déjà "
+         "trié.\n"
+         "• Depuis le dernier tri : reprend directement le dossier utilisé lors "
+         "du dernier passage sur la page Classer.\n"
+         "• ↻ : rafraîchit l'affichage (utile si tu as modifié des fichiers "
+         "depuis l'extérieur, dans l'explorateur par exemple)."),
+
+        ("2 · Vérifier — Les 3 colonnes",
+         "• Numéros (colonne de gauche) : liste tous les dossiers-numéros "
+         "trouvés, y compris _A_VERIFIER et _SANS_RESULTAT. Clique sur un "
+         "numéro pour voir ses clips. Le bouton « + Nouveau » crée un dossier "
+         "vide pour un numéro qui n'existe pas encore (pratique avant d'y "
+         "déplacer un clip mal classé).\n"
+         "• Clips (colonne du milieu) : les vidéos du numéro sélectionné.\n"
+         "• Aperçu (colonne de droite) : image du clip sélectionné, avec les "
+         "actions possibles dessous."),
+
+        ("2 · Vérifier — Actions sur un clip",
+         "• ▶ Ouvrir dans le lecteur : lance la vidéo dans ton lecteur "
+         "habituel pour la regarder en entier.\n"
+         "• Déplacer vers le numéro : liste déroulante (sélection uniquement, "
+         "pas de saisie libre pour éviter les fautes de frappe) pour choisir "
+         "le bon numéro, puis le bouton « Déplacer le clip » l'y range "
+         "réellement.\n"
+         "• Supprimer le clip : supprime définitivement le fichier "
+         "sélectionné — une confirmation est demandée avant.\n"
+         "• 🗑 Supprimer ce dossier vide : supprime un dossier-numéro devenu "
+         "vide (par exemple après avoir déplacé tous ses clips ailleurs) — "
+         "une confirmation est demandée avant, et l'app refuse si le dossier "
+         "contient encore des clips."),
+
+        ("3 · Montage — Import et informations",
+         "• Importer un dossier : choisis un dossier-numéro (issu du tri) "
+         "contenant les clips à assembler.\n"
+         "• Rallye / Date / Pilote / Copilote / Monteur : ces champs "
+         "remplissent la carte de présentation générée au début du montage.\n"
+         "• Logo… : ajoute un logo (sponsor, écurie...) affiché sur cette "
+         "carte de présentation."),
+
+        ("3 · Montage — Réordonner et découper",
+         "La liste des clips à gauche se réordonne avec les flèches ▲ ▼ sur "
+         "chaque ligne — c'est l'ordre dans lequel les clips apparaîtront dans "
+         "le montage final.\n"
+         "• Aperçu du clip sélectionné + Rafraîchir l'aperçu : montre le début "
+         "et la fin du clip actuellement sélectionné.\n"
+         "• Marge avant/après (s) : durée ajoutée avant et après le passage "
+         "détecté de la voiture dans chaque clip.\n"
+         "• Intro max (s) : durée maximale de la carte de présentation en "
+         "début de montage.\n"
+         "• Générer le montage : lance l'export final (découpe automatique de "
+         "chaque clip, carte d'intro, normalisation vidéo, assemblage)."),
+
         ("💡 Conseils",
-         "• Sur Mac, le GPU (MPS) accélère fortement le tri, c'est automatique.\n"
-         "• En cas de vidéos lointaines, augmente la résolution YOLO dans les "
-         "paramètres avancés.\n"
-         "• Lance d'abord un petit dossier de test pour régler la vitesse."),
+         "• Sur Mac, le GPU (MPS) accélère fortement le tri, c'est automatique, "
+         "rien à activer.\n"
+         "• Voitures lointaines ou petites à l'image : augmente la Résolution "
+         "YOLO dans les paramètres avancés de Classer.\n"
+         "• Lance d'abord un petit dossier de test (quelques vidéos) pour "
+         "juger la vitesse et la précision avant de traiter un dossier "
+         "complet.\n"
+         "• En cas de doute sur un numéro, laisse l'app le classer dans "
+         "_A_VERIFIER plutôt que de forcer un mauvais résultat — corrige-le "
+         "ensuite dans l'étape Vérifier."),
     ]
 
     def __init__(self, master):

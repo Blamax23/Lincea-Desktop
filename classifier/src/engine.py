@@ -121,7 +121,15 @@ def normalize_text(text: str) -> str:
 
 
 def is_valid_number(text: str) -> bool:
-    return bool(VALID_NUMBER_REGEX.fullmatch(text))
+    """Format valide : 1-3 chiffres, avec une lettre suffixe UNIQUEMENT si le
+    numero est '0' (voitures ouvreuses : 0A, 0B, 0C...). Un numero de
+    concurrent normal ('17B', '42A') n'existe pas dans la convention rallye
+    et signale presque toujours une erreur de lecture OCR -> rejete."""
+    if not VALID_NUMBER_REGEX.fullmatch(text):
+        return False
+    if text[-1].isalpha() and text[:-1] != "0":
+        return False
+    return True
 
 
 def laplacian_sharpness(image) -> float:

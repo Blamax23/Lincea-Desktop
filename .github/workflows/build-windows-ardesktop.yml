@@ -1,0 +1,121 @@
+name: Build Windows EXE (ARDesktop)
+
+# Compile l'exe Windows (x86-64) de ARDesktop (copie sans licence, livree
+# telle quelle a des proches) sur un vrai runner Windows, depuis ton Mac.
+# Lancement : onglet "Actions" du repo GitHub -> "Build Windows EXE (ARDesktop)"
+# -> "Run workflow". A la fin, telecharge l'artefact "RallyeClassifierSetup.exe".
+
+on:
+  workflow_dispatch:        # bouton "Run workflow" manuel
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: ARDesktop
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: true          # necessaire : apex-2.pt (154 Mo) est stocke via Git LFS
+
+      - name: Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Installer les dependances
+        run: |
+          python -m pip install --upgrade pip wheel
+          python -m pip install -r src/requirements.txt pyinstaller pyinstaller-hooks-contrib
+
+      - name: Telecharger ffmpeg (a embarquer)
+        run: |
+          New-Item -ItemType Directory -Force -Path src\bin | Out-Null
+          Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile "$env:TEMP\ffmpeg.zip"
+          Expand-Archive -Path "$env:TEMP\ffmpeg.zip" -DestinationPath "$env:TEMP\ffmpeg" -Force
+          Get-ChildItem -Path "$env:TEMP\ffmpeg" -Recurse -Filter ffmpeg.exe  | Select-Object -First 1 | ForEach-Object { Copy-Item $_.FullName src\bin\ffmpeg.exe -Force }
+          Get-ChildItem -Path "$env:TEMP\ffmpeg" -Recurse -Filter ffprobe.exe | Select-Object -First 1 | ForEach-Object { Copy-Item $_.FullName src\bin\ffprobe.exe -Force }
+        shell: pwsh
+
+      - name: Build PyInstaller
+        run: |
+          pyinstaller --noconfirm --clean --name RallyeClassifier --onedir --windowed `
+            --paths src `
+            --add-data "src\models;models" `
+            --add-data "src\assets;assets" `
+            --add-binary "src\bin\ffmpeg.exe;bin" `
+            --add-binary "src\bin\ffprobe.exe;bin" `
+            --collect-all customtkinter `
+            --collect-all ultralytics `
+            --collect-all paddleocr `
+            --collect-all paddlex `
+            --collect-all paddle `
+            --collect-all torch `
+            --collect-all torchvision `
+            --hidden-import PIL._tkinter_finder `
+            --copy-metadata paddlex `
+            --copy-metadata paddleocr `
+            --copy-metadata paddlepaddle `
+            --copy-metadata beautifulsoup4 `
+            --copy-metadata einops `
+            --copy-metadata ftfy `
+            --copy-metadata imagesize `
+            --copy-metadata Jinja2 `
+            --copy-metadata latex2mathml `
+            --copy-metadata lxml `
+            --copy-metadata opencv-contrib-python `
+            --copy-metadata openpyxl `
+            --copy-metadata premailer `
+            --copy-metadata pyclipper `
+            --copy-metadata pypdfium2 `
+            --copy-metadata python-bidi `
+            --copy-metadata regex `
+            --copy-metadata safetensors `
+            --copy-metadata scikit-learn `
+            --copy-metadata scipy `
+            --copy-metadata sentencepiece `
+            --copy-metadata shapely `
+            --copy-metadata tiktoken `
+            --copy-metadata tokenizers `
+            src\app_ctk.py
+        shell: pwsh
+
+      - name: Zipper la distribution (envoi manuel a l'ancienne, garde en secours)
+        run: Compress-Archive -Path 'dist\RallyeClassifier\*' -DestinationPath 'dist\RallyeClassifier_windows.zip' -Force
+        shell: pwsh
+
+      - name: Installer Inno Setup
+        run: choco install innosetup -y --no-progress
+        shell: pwsh
+
+      - name: Copier le build vers un chemin court (limite Windows 260 caracteres)
+        # Le checkout GitHub Actions cree un chemin deja long
+        # (D:\a\<repo>\<repo>\ARDesktop\dist\...) ; combine aux chemins tres
+        # profonds des licences de torch (torch-2.13.0.dist-info\licenses\
+        # third_party\...\LICENSE), ca depasse 260 caracteres et Inno Setup
+        # plante a la compression avec "system cannot find the path specified".
+        run: |
+          New-Item -ItemType Directory -Force -Path C:\rc | Out-Null
+          Copy-Item -Path 'dist\RallyeClassifier' -Destination 'C:\rc\RallyeClassifier' -Recurse -Force
+        shell: pwsh
+
+      - name: Compiler l'installateur (RallyeClassifierSetup.exe)
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DStageDir=C:\rc\RallyeClassifier installer.iss'
+        shell: pwsh
+
+      - name: Publier le zip (secours)
+        uses: actions/upload-artifact@v4
+        with:
+          name: RallyeClassifier-ARDesktop-windows-zip
+          path: ARDesktop/dist/RallyeClassifier_windows.zip
+          retention-days: 30
+
+      - name: Publier l'installateur (a envoyer)
+        uses: actions/upload-artifact@v4
+        with:
+          name: RallyeClassifier-ARDesktop-windows-installer
+          path: ARDesktop/dist/RallyeClassifierSetup.exe
+          retention-days: 30
