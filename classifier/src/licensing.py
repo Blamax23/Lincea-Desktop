@@ -294,7 +294,10 @@ def _parse_iso(value: str):
 # videographer_subscription et renvoie {plan, features, expires_at}.
 # Sans abonnement actif -> 403 -> l'app refuse la connexion.
 #
-# TODO sécurité : le cache local n'est pas signé. Un utilisateur avancé peut
-# éditer ~/.rallye_classifier/license.json pour prolonger/étendre ses droits.
-# Pour durcir : faire signer la licence (JWT) par le serveur et vérifier la
-# signature ici. Suffisant en l'état pour des clients pros peu nombreux.
+# Securite : le cache local (license.json) N'A PAS besoin d'etre protege
+# en ecriture - il peut etre edite a la main sans consequence. load()
+# reconstruit email/plan/features/expires_at UNIQUEMENT a partir des claims
+# du JWT signe (Ed25519, verify_license_jwt) ; un fichier trafique est
+# simplement ignore (repli sur License() non connectee) plutot que de faire
+# confiance a son contenu. Teste : payload modifie, plan renomme, signature
+# forgee -> tous rejetes ; le fichier hand-edited est bien ignore.

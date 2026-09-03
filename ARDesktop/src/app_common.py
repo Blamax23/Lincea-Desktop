@@ -8,6 +8,7 @@ import json
 import subprocess
 from pathlib import Path
 
+import dotenv
 import customtkinter as ctk
 
 from log_setup import get_logger
@@ -26,47 +27,25 @@ ENV_FILE = CACHE_DIR / ".env"
 
 
 def load_dotenv():
-    """Charge les variables d'un fichier .env (clé API Gemini, etc.) dans l'env."""
+    """Charge les variables d'un fichier .env (clé API Gemini, etc.) dans l'env.
+
+    S'appuie sur python-dotenv (bien plus teste que ne l'etait notre parsing
+    maison - quotes, echappement, lignes multi-valeurs...). override=False :
+    une variable deja presente dans l'environnement (ex: definie par le
+    systeme) garde priorite sur le fichier.
+    """
     for envpath in (ENV_FILE, RESOURCE_DIR / ".env"):
         try:
-            if not envpath.is_file():
-                continue
-            for line in envpath.read_text(encoding="utf-8").splitlines():
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                k, v = line.split("=", 1)
-                k, v = k.strip(), v.strip().strip('"').strip("'")
-                if k and k not in os.environ:
-                    os.environ[k] = v
+            if envpath.is_file():
+                dotenv.load_dotenv(envpath, override=False)
         except Exception:
             log.exception("Echec lecture %s - variables (cle Gemini...) non chargees", envpath)
 
 
 def write_env_value(key: str, value: str):
     """Écrit/maj une variable dans ~/.rallye_classifier/.env (conserve le reste)."""
-    lines = []
     try:
-        if ENV_FILE.is_file():
-            lines = ENV_FILE.read_text(encoding="utf-8").splitlines()
-    except Exception:
-        # Ne PAS ecraser silencieusement un .env existant qu'on n'a pas pu
-        # relire : on annule l'ecriture plutot que de repartir d'un fichier
-        # vide (qui perdrait tout le contenu deja present).
-        log.exception("Echec lecture %s avant reecriture - ecriture de '%s' annulee "
-                      "pour ne pas perdre le contenu existant", ENV_FILE, key)
-        return
-    out, found = [], False
-    for ln in lines:
-        if ln.strip().startswith(f"{key}="):
-            out.append(f"{key}={value}")
-            found = True
-        else:
-            out.append(ln)
-    if not found:
-        out.append(f"{key}={value}")
-    try:
-        ENV_FILE.write_text("\n".join(out) + "\n", encoding="utf-8")
+        dotenv.set_key(ENV_FILE, key, value)
     except Exception:
         log.exception("Echec ecriture %s - '%s' non sauvegarde", ENV_FILE, key)
 

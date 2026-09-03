@@ -10,6 +10,9 @@ paddlex[ocr]==3.7.2
 paddlepaddle==3.3.1
 pdfplumber==0.11.10
 google-genai==2.10.0
+# Lecture/ecriture de ~/.rallye_classifier/.env (app_common.py) - remplace
+# un parsing .env maison par une lib bien testee (quotes, echappement...).
+python-dotenv==1.2.3
 # Accélération (export modèle compilé, précision identique) :
 coremltools==9.0; sys_platform == "darwin"     # CoreML / Neural Engine (Mac Apple Silicon)
 openvino==2026.3.1; sys_platform != "darwin"   # OpenVINO (CPU Intel, Windows/Linux)

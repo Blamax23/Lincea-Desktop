@@ -1,21 +1,29 @@
-# Classificateur Rallye
+# Classificateur Rallye (ARDesktop)
 
-App pour trier des vidéos de rallye par numéro de voiture (YOLO + OCR) avec une interface Streamlit.
+App desktop (CustomTkinter) pour trier des vidéos de rallye par numéro de
+voiture (YOLO + OCR). Copie sans licence/connexion — livrée telle quelle à
+des proches. Voir `classifier/` pour la version avec abonnement + mode Photos.
 
 ## Ce qui est inclus
 
 - Moteur fiabilisé dans `engine.py` :
-  - **Vote multi-frames** (consensus) au lieu d'une seule lecture
+  - **Vote multi-frames** (consensus pondéré) au lieu d'une seule lecture
   - **Filtre de netteté** (Laplacien) pour écarter les frames floues
   - **Stabilité** : les numéros peu sûrs vont dans `_A_VERIFIER/` au lieu d'un mauvais dossier
-  - **Normalisation** des numéros avec suffixe lettre (`0B` n'est plus lu `08`)
+  - **Normalisation** des numéros avec suffixe lettre (`0B` n'est plus lu `08`,
+    et un numéro normal + lettre comme `17B` est rejeté — convention rallye :
+    la lettre n'existe que sur `0` pour les voitures ouvreuses)
   - **Multi-passages** : plusieurs voitures détectées dans une même vidéo longue (caméra fixe)
   - **Sortie vidéo** : 1 passage → vidéo entière ; plusieurs → un clip `[début−5s ; fin+5s]` par passage
   - **Liste des engagés** optionnelle (bonus ou mode strict)
-- Monteur automatique dans `montage.py` : un montage par numéro
-- **UI desktop (CustomTkinter)** dans `app_ctk.py` : fenêtre native au thème sombre moderne, config à gauche, progression/logs à droite, tous les paramètres réglables
-- Progression et logs via callbacks d'evenements
-- (`app.py`, l'ancienne UI Streamlit, est dépréciée)
+- Monteur automatique dans `montage.py` : découpe détectée par YOLO + assemblage
+- Review IA (`review_ai.py`) : re-vérification des cas douteux par un VLM (Gemini)
+- **UI desktop (CustomTkinter)**, éclatée en modules dans `src/` :
+  - `app_ctk.py` : fenêtre principale (sidebar) — point d'entrée
+  - `pages/classify.py`, `pages/review.py`, `pages/montage_page.py`, `pages/help.py`
+  - `theme.py`, `app_common.py`, `widgets.py` : utilitaires partagés
+- Tests (`tests/`, pytest) sur la logique critique du moteur (normalisation,
+  fusion de passages, vote multi-frames) — voir section Tests plus bas
 
 ### macOS : module Tk requis
 
@@ -38,19 +46,13 @@ Sans ffmpeg, le tri fonctionne quand même : les vidéos multi-passages sont cop
 
 ## Installation
 
-Depuis le dossier `classifier`:
+Depuis le dossier `ARDesktop`:
 
 ```bash
-cd classifier
+cd ARDesktop
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r src/requirements.txt
-```
-
-Si tu vois l'erreur `No module named 'paddle'`, reinstalle les dependances de ce dossier:
-
-```bash
-pip install -r requirements.txt
 ```
 
 ## Lancement
@@ -70,20 +72,39 @@ Ces scripts font automatiquement:
 
 1. Creation de `.venv` si absent
 2. Installation des dependances
-3. Lancement de Streamlit
+3. Lancement de l'application (`src/app_ctk.py`)
 
-Pour partager a un ami:
+## Build Windows (installeur, sans Python chez l'ami)
 
-1. Envoie le dossier `classifier` en zip
-2. Sur Windows: double-clic sur `lancer_windows.bat`
-3. Sur macOS: double-clic sur `lancer_mac.command`
+```bash
+build_windows_exe.bat
+```
+
+Génère `dist\RallyeClassifierSetup.exe` : un vrai installateur (Inno Setup —
+raccourcis, désinstalleur, exclusion Windows Defender automatique). Ton ami
+double-clique, suit l'assistant, aucune installation de Python requise
+(PyInstaller embarque tout). Voir `installation.txt` — le guide à lui envoyer.
+
+Peut aussi être lancé depuis GitHub Actions (voir
+`.github/workflows/build-windows-ardesktop.yml`) sans machine Windows locale.
+
+## Tests
+
+```bash
+pip install -r dev-requirements.txt
+pytest tests/ -v
+```
+
+Couvre la logique la plus critique et la moins visible en test manuel :
+normalisation/validité des numéros, fusion des passages, vote multi-frames
+(scoring, bonus/malus liste de départ, arrêt anticipé...).
 
 ## Paramètres réglables dans l'interface
 
 Tous regroupés dans des volets dépliables (valeurs par défaut entre parenthèses) :
 
 **Paramètres de détection**
-- Pas de frames (3) : 1 frame analysée sur N
+- Images analysées/seconde (0 = automatique)
 - Confiance YOLO mini (0.20)
 - Netteté mini (15) : seuil en dessous duquel un crop est jugé flou
 - Frames distinctes mini (2) : sinon le numéro va dans `_A_VERIFIER/`
@@ -94,9 +115,9 @@ Tous regroupés dans des volets dépliables (valeurs par défaut entre parenthè
 - Marge des clips (5 s)
 - Déplacer au lieu de copier (désactivé) — attention : retire l'original
 
-**Liste des engagés** : upload d'un CSV/txt (1 numéro par ligne) + mode strict optionnel
+**Liste des engagés** : upload d'un CSV/txt/PDF (1 numéro par ligne) + mode strict optionnel
 
-**Montage automatique** : générer un montage par numéro après le tri (+ option ré-encodage)
+**Montage automatique** : découpe détectée par YOLO, une carte de présentation générée
 
 Le modèle YOLO se choisit dans la liste (fichiers `.pt` de `src/models`).
 
@@ -111,15 +132,3 @@ Le modèle YOLO se choisit dans la liste (fichiers `.pt` de `src/models`).
 
 Depose tes modeles `.pt` dans `src/models`.
 L'application affiche automatiquement la liste de ces modeles.
-
-## EXE Windows (sans Python chez l'ami)
-
-Objectif: ton ami double-clique seulement sur `RallyeClassifier.exe`.
-
-1. Sur un PC Windows, ouvre le dossier `classifier`
-2. Lance `build_windows_exe.bat`
-3. Le build genere:
-	- `dist/RallyeClassifier/` (dossier runnable)
-	- `dist/RallyeClassifier_windows.zip` (a envoyer)
-
-Ton ami n'a rien a installer: il dezippe et lance l'exe.
