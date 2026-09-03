@@ -23,8 +23,7 @@ import customtkinter as ctk
 
 import ai_models
 from engine_router import run_pipeline_for_model
-from montage import (build_titled_montage, build_auto_montage,
-                     get_video_duration, VIDEO_EXTENSIONS)
+from montage import build_auto_montage, get_video_duration, VIDEO_EXTENSIONS
 from log_setup import get_logger
 
 log = get_logger("app_ctk")
@@ -183,20 +182,14 @@ def detect_machine() -> dict:
     return {"cores": cores, "ram_gb": ram_gb, "gpu": gpu, "preset": preset, "why": why}
 
 
-# Choix d'OCR proposes (label affiche -> clef interne moteur).
-OCR_CHOICES = {
-    "OCR Mobile": "mobile",
-    "OCR Server": "server",
-    "Vision LLM": "vlm",
-}
-OCR_DEFAULT_LABEL = "OCR Mobile"
-
 # Memoire des temps reels par config (gpu|ocr|imgsz) -> auto-calibration de l'estimation.
 TIMING_FILE = CACHE_DIR / "timing_stats.json"
 
 # Heuristique de repli (s/vidéo) tant qu'aucun run reel n'a calibre la config.
+# OCR Server est desormais le seul mode propose (voir _update_estimate) ; le
+# dict reste pour la lisibilite du calcul plutot qu'un facteur en dur.
 _BASE_SEC = {"cuda": 1.5, "mps": 4.0, "cpu": 9.0}
-_OCR_FACTOR = {"mobile": 1.0, "server": 3.0, "vlm": 2.5}
+_OCR_FACTOR = {"server": 3.0}
 
 
 def load_timing_stats() -> dict:

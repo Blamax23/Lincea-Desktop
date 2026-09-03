@@ -1,3 +1,14 @@
+"""Point d'entree specifique tennis (numeros de dossards) - scaffolding
+volontaire, pas du code mort orphelin.
+
+engine_router.py route ici automatiquement des qu'un modele nomme
+"tennis.pt" est present dans src/models/ (voir _detect_engine). Aucun
+modele tennis n'est fourni pour l'instant : c'est un point d'extension
+prepare pour la piste "elargir a d'autres disciplines" (tennis, karting,
+moto...) evoquee comme perspective de croissance - meme moteur de vote
+multi-frames, juste les regles OCR/filtres a specialiser le jour ou un
+modele tennis existe.
+"""
 from threading import Event
 from typing import Callable, Optional
 
