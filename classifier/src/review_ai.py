@@ -335,21 +335,38 @@ def review_output(
                 with lock:
                     result["flagged"] += 1
             if move:
-                dest.mkdir(parents=True, exist_ok=True)
-                try:
-                    video = find_video_for_crop(crop)
-                    full_sib = crop.with_name(crop.stem + "_full.jpg")
-                    movable = [crop]
-                    if full_sib.exists() and full_sib != crop:
-                        movable.append(full_sib)
-                    if video:
-                        movable.append(video)
-                    for f in movable:
-                        target = dest / f.name
-                        if f.resolve() != target.resolve():
-                            os.replace(str(f), str(target))
-                except Exception as exc:
-                    emit("review_item_error", crop=str(crop), error=f"deplacement: {exc}")
+                # Serialise les deplacements de fichiers entre threads : le
+                # ThreadPoolExecutor traite plusieurs crops EN PARALLELE (le
+                # but est de paralleliser l'attente reseau de l'appel Gemini,
+                # pas les operations disque), mais si deux crops finissent
+                # par cibler le MEME fichier de destination (meme nom dans le
+                # meme dossier-numero), deux os.replace() concurrents peuvent
+                # se marcher dessus et faire disparaitre silencieusement l'un
+                # des deux fichiers source. Le verrou rend cette section
+                # (recherche de la video associee + deplacements) atomique -
+                # cout negligeable, c'est une operation disque rapide.
+                with lock:
+                    dest.mkdir(parents=True, exist_ok=True)
+                    try:
+                        video = find_video_for_crop(crop)
+                        full_sib = crop.with_name(crop.stem + "_full.jpg")
+                        movable = [crop]
+                        if full_sib.exists() and full_sib != crop:
+                            movable.append(full_sib)
+                        if video:
+                            movable.append(video)
+                        for f in movable:
+                            target = dest / f.name
+                            if f.resolve() != target.resolve():
+                                if target.exists():
+                                    # Collision de nom (rare) : un autre crop a
+                                    # deja pris ce nom de fichier dans ce dossier.
+                                    # On desambiguise plutot que d'ecraser -
+                                    # aucune donnee source n'est perdue.
+                                    target = dest / f"{target.stem}_{os.getpid()}_{id(f)}{target.suffix}"
+                                os.replace(str(f), str(target))
+                    except Exception as exc:
+                        emit("review_item_error", crop=str(crop), error=f"deplacement: {exc}")
 
         with lock:
             result["decisions"].append([str(crop), kind, current or "", raw, norm, decision])

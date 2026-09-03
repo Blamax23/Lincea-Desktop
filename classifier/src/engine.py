@@ -5,6 +5,7 @@ import re
 import csv
 import json
 import shutil
+import tempfile
 import subprocess
 from pathlib import Path
 from time import perf_counter
@@ -155,6 +156,22 @@ def load_startlist(path: Optional[str]):
         if norm and is_valid_number(norm):
             numbers.add(norm)
     return numbers or None
+
+
+def _make_ocr_tmp_path() -> Path:
+    """Fichier temporaire UNIQUE pour l'OCR (scratch : une variante d'image
+    y est ecrite avant chaque appel PaddleOCR, qui exige un chemin fichier).
+
+    Avant : un nom fixe (_tmp_ocr.jpg) DANS le dossier de sortie -> deux runs
+    concurrents sur le meme dossier (deux instances de l'app, ou un tri qui
+    tourne pendant qu'une Review IA travaille encore dessus) pouvaient lire
+    l'image que l'autre est en train d'ecrire -> lecture corrompue, silencieuse.
+    tempfile.mkstemp() garantit un nom unique au niveau OS, dans le dossier
+    temporaire systeme (pas le dossier de sortie) -> plus de collision possible.
+    """
+    fd, path = tempfile.mkstemp(suffix=".jpg", prefix="rallye_ocr_")
+    os.close(fd)
+    return Path(path)
 
 
 def build_ocr_variants(crop, fast=False):
@@ -986,7 +1003,7 @@ def run_basic_pipeline(
             skip_no = max(skip_with, 8)
         gap_frames = max(1, int(passage_gap_seconds * fps))
         base_name = "_".join(video_file.relative_to(input_path).with_suffix("").parts)
-        tmp_path = output_path / "_tmp_ocr.jpg"
+        tmp_path = _make_ocr_tmp_path()
 
         debug_dir = None
         video_debug = None
@@ -1341,7 +1358,7 @@ def run_photo_pipeline(
     }
     no_result_dir = output_path / NO_RESULT_FOLDER
     no_result_dir.mkdir(parents=True, exist_ok=True)
-    tmp_path = output_path / "_tmp_ocr.jpg"
+    tmp_path = _make_ocr_tmp_path()
 
     if resume and done_map:
         emit("info", message=f"Reprise : {len(done_map)} photo(s) déjà traitée(s) "
