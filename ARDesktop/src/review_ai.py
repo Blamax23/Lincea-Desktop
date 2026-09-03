@@ -66,7 +66,14 @@ def normalize_number(text: str) -> str:
 
 
 def is_valid_number(text: str) -> bool:
-    return bool(VALID_NUMBER_RE.fullmatch(text))
+    # Doit rester identique a engine.is_valid_number (copie volontaire, voir
+    # commentaire au-dessus) : lettre suffixe acceptee uniquement sur "0"
+    # (voitures ouvreuses) -> "17B"/"42A" rejetes.
+    if not VALID_NUMBER_RE.fullmatch(text):
+        return False
+    if text[-1].isalpha() and text[:-1] != "0":
+        return False
+    return True
 
 
 # ── Connexion internet ───────────────────────────────────────────────────────
