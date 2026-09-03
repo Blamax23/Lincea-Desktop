@@ -77,8 +77,9 @@ def _device_label(device) -> str:
     return "CPU"
 
 
-VALID_NUMBER_REGEX = re.compile(r"^\d{1,3}[A-Z]?$")
-VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".wmv", ".mpg", ".mpeg", ".mts", ".m2ts", ".ts"}
+from rallye_common import (VALID_NUMBER_REGEX, VIDEO_EXTENSIONS, PHOTO_EXTENSIONS,
+                           normalize_number as normalize_text, is_valid_number)
+
 NO_RESULT_FOLDER = "_SANS_RESULTAT"
 DOUBT_FOLDER = "_A_VERIFIER"
 
@@ -104,35 +105,9 @@ EARLY_ACCEPT_MIN_CONF = 0.90        # avec une confiance moyenne >= ce seuil
 
 
 # ── Helpers OCR / numéros ──────────────────────────────────────────────────────
-def normalize_text(text: str) -> str:
-    """Normalise un texte OCR en numéro de rallye (chiffres + éventuelle lettre suffixe).
-    Préserve la lettre suffixe finale (ex: '0B' ne devient pas '08')."""
-    cleaned = re.sub(r"[^A-Z0-9]", "", text.upper().strip())
-    if not cleaned:
-        return ""
-
-    suffix = ""
-    body = cleaned
-    last = cleaned[-1]
-    if last.isalpha() and last != "O":
-        suffix = last
-        body = cleaned[:-1]
-
-    digit_map = {"O": "0", "D": "0", "G": "0", "I": "1", "L": "1", "S": "5", "B": "8"}
-    mapped_body = "".join(digit_map.get(c, c) for c in body)
-    return mapped_body + suffix
-
-
-def is_valid_number(text: str) -> bool:
-    """Format valide : 1-3 chiffres, avec une lettre suffixe UNIQUEMENT si le
-    numero est '0' (voitures ouvreuses : 0A, 0B, 0C...). Un numero de
-    concurrent normal ('17B', '42A') n'existe pas dans la convention rallye
-    et signale presque toujours une erreur de lecture OCR -> rejete."""
-    if not VALID_NUMBER_REGEX.fullmatch(text):
-        return False
-    if text[-1].isalpha() and text[:-1] != "0":
-        return False
-    return True
+# normalize_text (alias de rallye_common.normalize_number) et is_valid_number
+# sont importes en haut du fichier - seule source de verite, partagee avec
+# review_ai.py et build_yolo_dataset.py.
 
 
 def laplacian_sharpness(image) -> float:

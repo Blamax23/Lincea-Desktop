@@ -35,8 +35,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable, Optional
 
-VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".wmv", ".mpg", ".mpeg", ".mts", ".m2ts", ".ts"}
-VALID_NUMBER_RE = re.compile(r"^\d{1,3}[A-Z]?$")
+from rallye_common import (VIDEO_EXTENSIONS as VIDEO_EXTS,
+                           normalize_number, is_valid_number)
 # Modèle vision, configurable via .env (GEMINI_MODEL). Défaut = flash (accessible
 # sur la clé gratuite AI Studio). "gemini-2.5-pro" est meilleur MAIS souvent
 # inaccessible/quota nul en gratuit -> ne le mets que si ta clé a la facturation.
@@ -53,27 +53,10 @@ PROMPT = (
 )
 
 
-# ── Normalisation (légère, copiée du moteur pour éviter de charger YOLO/OCR) ──
-def normalize_number(text: str) -> str:
-    cleaned = re.sub(r"[^A-Z0-9]", "", (text or "").upper().strip())
-    if not cleaned:
-        return ""
-    suffix, body, last = "", cleaned, cleaned[-1]
-    if last.isalpha() and last != "O":
-        suffix, body = last, cleaned[:-1]
-    digit_map = {"O": "0", "D": "0", "G": "0", "I": "1", "L": "1", "S": "5", "B": "8"}
-    return "".join(digit_map.get(c, c) for c in body) + suffix
-
-
-def is_valid_number(text: str) -> bool:
-    # Doit rester identique a engine.is_valid_number (copie volontaire, voir
-    # commentaire au-dessus) : lettre suffixe acceptee uniquement sur "0"
-    # (voitures ouvreuses) -> "17B"/"42A" rejetes.
-    if not VALID_NUMBER_RE.fullmatch(text):
-        return False
-    if text[-1].isalpha() and text[:-1] != "0":
-        return False
-    return True
+# normalize_number / is_valid_number importes depuis rallye_common.py (seule
+# source de verite, partagee avec engine.py et build_yolo_dataset.py -
+# c'est justement leur divergence qui a cause le bug "17B" accepte ici mais
+# rejete par le moteur).
 
 
 # ── Connexion internet ───────────────────────────────────────────────────────

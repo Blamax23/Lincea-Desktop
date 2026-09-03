@@ -39,9 +39,9 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from rallye_common import VALID_NUMBER_REGEX as VALID_NUMBER_RE, VIDEO_EXTENSIONS as VIDEO_EXTS
+
 FULL_RE = re.compile(r"^f(\d{5})_FULL\.jpg$")
-VALID_NUMBER_RE = re.compile(r"^\d{1,3}[A-Z]?$")
-VIDEO_EXTS = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".wmv", ".mpg", ".mpeg", ".mts", ".m2ts", ".ts"}
 
 
 # ── Lecture des frames debug ────────────────────────────────────────────────

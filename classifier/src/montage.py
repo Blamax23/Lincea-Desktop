@@ -18,10 +18,10 @@ from threading import Event
 
 from fftools import FFMPEG, ffmpeg_available
 from log_setup import get_logger
+from rallye_common import VIDEO_EXTENSIONS
 
 log = get_logger("montage")
 
-VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".wmv", ".mpg", ".mpeg", ".mts", ".m2ts", ".ts"}
 MONTAGES_FOLDER = "_MONTAGES"
 
 # Format cible du montage titré (uniformise tous les segments pour un concat propre)
