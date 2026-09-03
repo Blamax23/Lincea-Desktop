@@ -728,6 +728,43 @@ def _load_yolo_and_ocr(model_file, ocr_choice, recognition_only, cfg, emit):
     return model, infer_kwargs, ocr, yolo_imgsz_override
 
 
+def _merge_passages(passages, passage_gap_seconds):
+    """Fusionne les passages adjacents dans le temps qui sont probablement le
+    meme vehicule scinde (breve perte de detection) : reunit les morceaux
+    lisibles ET illisibles proches, mais ne fusionne JAMAIS deux passages
+    fiables entre eux (= deux vraies voitures distinctes).
+
+    Extrait de run_basic_pipeline pour etre testable isolement (pas d'IO,
+    pas de dependance a cv2/YOLO/OCR - juste des dicts) ; comportement
+    inchange, voir test_passage_merge.py."""
+    all_passages = sorted(passages, key=lambda p: p["start_sec"])
+
+    def _keyrank(p):
+        return (1 if p.get("detected_number") else 0, p.get("distinct_frames", 0))
+
+    merge_window = max(passage_gap_seconds * 3.0, 4.0)
+    fused = []
+    for p in all_passages:
+        if not fused:
+            fused.append(p)
+            continue
+        prev = fused[-1]
+        gap = p["start_sec"] - prev["end_sec"]
+        both_reliable = prev.get("reliable", False) and p.get("reliable", False)
+        if gap <= merge_window and not both_reliable:
+            keep = prev if _keyrank(prev) >= _keyrank(p) else p
+            keep["start_sec"] = min(prev["start_sec"], p["start_sec"])
+            keep["end_sec"] = max(prev["end_sec"], p["end_sec"])
+            keep["reliable"] = prev.get("reliable", False) or p.get("reliable", False)
+            if keep.get("detected_number"):
+                keep["distinct_frames"] = (prev.get("distinct_frames", 0)
+                                           + p.get("distinct_frames", 0))
+            fused[-1] = keep
+        else:
+            fused.append(p)
+    return fused
+
+
 # ── Pipeline principal ─────────────────────────────────────────────────────────
 def run_basic_pipeline(
     input_dir: str,
@@ -1005,34 +1042,9 @@ def run_basic_pipeline(
 
         # ── Fusion des passages (lisibles ET illisibles) ───────────────────
         # Un seul vehicule peut etre scinde en plusieurs morceaux (brieve perte de
-        # detection), dont certains illisibles ("50"->illisible->"103"). On fusionne
-        # les morceaux adjacents dans le temps en gardant le plus fiable. On ne
-        # fusionne JAMAIS deux passages fiables entre eux (= deux vraies voitures).
-        all_passages = sorted(passages, key=lambda p: p["start_sec"])
-
-        def _keyrank(p):
-            return (1 if p.get("detected_number") else 0, p.get("distinct_frames", 0))
-
-        merge_window = max(passage_gap_seconds * 3.0, 4.0)
-        fused = []
-        for p in all_passages:
-            if not fused:
-                fused.append(p)
-                continue
-            prev = fused[-1]
-            gap = p["start_sec"] - prev["end_sec"]
-            both_reliable = prev.get("reliable", False) and p.get("reliable", False)
-            if gap <= merge_window and not both_reliable:
-                keep = prev if _keyrank(prev) >= _keyrank(p) else p
-                keep["start_sec"] = min(prev["start_sec"], p["start_sec"])
-                keep["end_sec"] = max(prev["end_sec"], p["end_sec"])
-                keep["reliable"] = prev.get("reliable", False) or p.get("reliable", False)
-                if keep.get("detected_number"):
-                    keep["distinct_frames"] = (prev.get("distinct_frames", 0)
-                                               + p.get("distinct_frames", 0))
-                fused[-1] = keep
-            else:
-                fused.append(p)
+        # detection), dont certains illisibles ("50"->illisible->"103"). Voir
+        # _merge_passages() (extraite, testee dans test_passage_merge.py).
+        fused = _merge_passages(passages, passage_gap_seconds)
 
         detected = [p for p in fused if p.get("detected_number")]
         illegible = [p for p in fused if p.get("illegible")]

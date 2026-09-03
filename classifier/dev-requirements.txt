@@ -1,0 +1,5 @@
+# Dependances de DEV uniquement (tests) - jamais embarquees dans le build
+# PyInstaller livre aux clients. Installer en plus de src/requirements.txt :
+#   pip install -r src/requirements.txt -r dev-requirements.txt
+# Lancer les tests : pytest tests/ -v
+pytest==9.1.1

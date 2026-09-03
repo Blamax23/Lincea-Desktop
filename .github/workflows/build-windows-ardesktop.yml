@@ -30,6 +30,12 @@ jobs:
         run: |
           python -m pip install --upgrade pip wheel
           python -m pip install -r src/requirements.txt pyinstaller pyinstaller-hooks-contrib
+          python -m pip install -r dev-requirements.txt
+
+      - name: Tests (pytest)
+        # Echoue vite (~qqs secondes) plutot que de decouvrir une regression
+        # apres 25 min de build PyInstaller.
+        run: pytest tests/ -v
 
       - name: Telecharger ffmpeg (a embarquer)
         run: |
