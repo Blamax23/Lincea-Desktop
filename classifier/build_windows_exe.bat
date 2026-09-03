@@ -3,6 +3,17 @@ setlocal EnableExtensions DisableDelayedExpansion
 
 cd /d "%~dp0"
 
+rem ── Edition : "licensed" (par defaut) ou "free" (sans connexion/licence,
+rem    pour un usage de confiance type ami/beta) ─────────────────────────
+set EDITION=%1
+if "%EDITION%"=="" set EDITION=licensed
+if /I not "%EDITION%"=="licensed" if /I not "%EDITION%"=="free" (
+  echo ERREUR: edition invalide "%EDITION%" ^(attendu: licensed ou free^)
+  echo Usage: build_windows_exe.bat [licensed^|free]
+  pause
+  exit /b 1
+)
+
 if not exist "src\app_ctk.py" (
   echo ERREUR: src\app_ctk.py introuvable
   pause
@@ -23,7 +34,7 @@ if errorlevel 1 (
   exit /b 1
 )
 
-echo [1/6] Creation du venv de build...
+echo [1/9] Creation du venv de build...
 if not exist ".venv_build_exe\Scripts\python.exe" (
   py -3.11 -m venv .venv_build_exe
   if errorlevel 1 (
@@ -33,7 +44,7 @@ if not exist ".venv_build_exe\Scripts\python.exe" (
   )
 )
 
-echo [2/6] Activation du venv de build...
+echo [2/9] Activation du venv de build...
 call .venv_build_exe\Scripts\activate.bat
 if errorlevel 1 (
   echo ERREUR: activation du venv impossible.
@@ -41,13 +52,13 @@ if errorlevel 1 (
   exit /b 1
 )
 
-echo [3/6] Installation des dependances de build...
+echo [3/9] Installation des dependances de build...
 python -m pip install --upgrade pip wheel
 if errorlevel 1 goto :fail
 python -m pip install -r src\requirements.txt pyinstaller pyinstaller-hooks-contrib
 if errorlevel 1 goto :fail
 
-echo [4/7] Telechargement de ffmpeg (a embarquer dans l'exe)...
+echo [4/9] Telechargement de ffmpeg (a embarquer dans l'exe)...
 if not exist "src\bin\ffmpeg.exe" (
   if not exist "src\bin" mkdir "src\bin"
   echo - Telechargement depuis gyan.dev...
@@ -66,11 +77,24 @@ if not exist "src\bin\ffmpeg.exe" (
 )
 echo - ffmpeg pret dans src\bin
 
-echo [5/7] Nettoyage ancien build...
+echo [5/9] Nettoyage ancien build...
 if exist build rmdir /s /q build
 if exist dist rmdir /s /q dist
 
-echo [6/8] Build de l'exe (peut prendre du temps)...
+rem ── Bascule LICENSE_REQUIRED selon l'edition demandee. TOUJOURS restaure
+rem    a True en sortie (voir :cleanup) - le depot reste commite avec
+rem    LICENSE_REQUIRED = True quoi qu'il arrive pendant le build. ───────
+set OUTPUT_NAME=RallyeClassifierSetup
+if /I "%EDITION%"=="free" (
+  echo [6/9] Edition LIBRE : desactivation de la licence dans src\edition.py...
+  powershell -NoProfile -Command "(Get-Content src\edition.py) -replace 'LICENSE_REQUIRED = True', 'LICENSE_REQUIRED = False' | Set-Content src\edition.py"
+  if errorlevel 1 goto :fail
+  set OUTPUT_NAME=RallyeClassifierSetup_libre
+) else (
+  echo [6/9] Edition LICENCE ^(par defaut^) : src\edition.py inchange.
+)
+
+echo [7/9] Build de l'exe (peut prendre du temps)...
 pyinstaller ^
   --noconfirm ^
   --clean ^
@@ -115,31 +139,43 @@ pyinstaller ^
   --copy-metadata tiktoken ^
   --copy-metadata tokenizers ^
   src\app_ctk.py
-if errorlevel 1 goto :fail
+if errorlevel 1 goto :cleanup_fail
 
-echo [7/8] Creation du zip de distribution (utile pour un envoi manuel a l'ancienne)...
+echo [8/9] Creation du zip de distribution (utile pour un envoi manuel a l'ancienne)...
 powershell -NoProfile -Command "Compress-Archive -Path 'dist\RallyeClassifier\*' -DestinationPath 'dist\RallyeClassifier_windows.zip' -Force"
-if errorlevel 1 goto :fail
+if errorlevel 1 goto :cleanup_fail
 
-echo [8/8] Creation de l'installateur (RallyeClassifierSetup.exe)...
+echo [9/9] Creation de l'installateur (%OUTPUT_NAME%.exe)...
 where ISCC >nul 2>&1
 if errorlevel 1 (
   echo ATTENTION: Inno Setup ^(ISCC.exe^) introuvable dans le PATH.
   echo Installe-le depuis https://jrsoftware.org/isdl.php puis relance ce script,
-  echo ou compile manuellement installer.iss depuis l'app Inno Setup.
+  echo ou compile manuellement installer.iss depuis l'app Inno Setup
+  echo ^(/DOutputName=%OUTPUT_NAME%^).
   echo Le zip reste disponible : dist\RallyeClassifier_windows.zip
-  goto :done
+  goto :cleanup_done
 )
-ISCC installer.iss
-if errorlevel 1 goto :fail
+ISCC /DOutputName=%OUTPUT_NAME% installer.iss
+if errorlevel 1 goto :cleanup_fail
 
-:done
+:cleanup_done
+call :restore_edition
 echo.
-echo SUCCES: Build termine.
+echo SUCCES: Build termine ^(edition: %EDITION%^).
 echo Dossier: dist\RallyeClassifier
 echo Zip (ancien mode, sans installeur) : dist\RallyeClassifier_windows.zip
-echo Installateur (a envoyer au client) : dist\RallyeClassifierSetup.exe
+echo Installateur (a envoyer) : dist\%OUTPUT_NAME%.exe
 pause
+exit /b 0
+
+:cleanup_fail
+call :restore_edition
+goto :fail
+
+:restore_edition
+if /I "%EDITION%"=="free" (
+  powershell -NoProfile -Command "(Get-Content src\edition.py) -replace 'LICENSE_REQUIRED = False', 'LICENSE_REQUIRED = True' | Set-Content src\edition.py"
+)
 exit /b 0
 
 :fail

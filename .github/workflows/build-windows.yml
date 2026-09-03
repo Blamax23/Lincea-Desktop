@@ -1,14 +1,26 @@
 name: Build Windows EXE
 
 # Compile l'exe Windows (x86-64) sur un vrai runner Windows, depuis ton Mac.
-# Lancement : onglet "Actions" du repo GitHub -> "Build Windows EXE" -> "Run workflow".
-# A la fin, telecharge l'artefact "RallyeClassifier-windows".
+# Lancement : onglet "Actions" du repo GitHub -> "Build Windows EXE" -> "Run workflow"
+# -> choisir l'edition (licensed = version vendue avec connexion/abonnement,
+# free = sans connexion, pour un usage de confiance type ami/beta - meme
+# code source, seul src/edition.py change au moment du build).
+# A la fin, telecharge l'artefact "RallyeClassifier-windows-installer".
 
 on:
-  workflow_dispatch:        # bouton "Run workflow" manuel
+  workflow_dispatch:
+    inputs:
+      edition:
+        description: "Edition a compiler"
+        required: true
+        default: "licensed"
+        type: choice
+        options:
+          - licensed
+          - free
   push:
     tags:
-      - "v*"                # ou automatiquement sur un tag v1.0, v1.1, ...
+      - "v*"                # edition licensed par defaut sur un tag v1.0, v1.1, ...
 
 jobs:
   build:
@@ -46,6 +58,16 @@ jobs:
           Expand-Archive -Path "$env:TEMP\ffmpeg.zip" -DestinationPath "$env:TEMP\ffmpeg" -Force
           Get-ChildItem -Path "$env:TEMP\ffmpeg" -Recurse -Filter ffmpeg.exe  | Select-Object -First 1 | ForEach-Object { Copy-Item $_.FullName src\bin\ffmpeg.exe -Force }
           Get-ChildItem -Path "$env:TEMP\ffmpeg" -Recurse -Filter ffprobe.exe | Select-Object -First 1 | ForEach-Object { Copy-Item $_.FullName src\bin\ffprobe.exe -Force }
+        shell: pwsh
+
+      - name: Configurer l'edition (src/edition.py)
+        # LICENSE_REQUIRED = True par defaut dans le depot (edition
+        # "licensed"). Pour "free", on bascule a False juste avant le
+        # build PyInstaller - jamais commite, seul cet exe-la l'a en dur.
+        if: ${{ inputs.edition == 'free' }}
+        run: |
+          (Get-Content src\edition.py) -replace 'LICENSE_REQUIRED = True', 'LICENSE_REQUIRED = False' | Set-Content src\edition.py
+          Select-String -Path src\edition.py -Pattern 'LICENSE_REQUIRED'
         shell: pwsh
 
       - name: Build PyInstaller
@@ -110,8 +132,20 @@ jobs:
           Copy-Item -Path 'dist\RallyeClassifier' -Destination 'C:\rc\RallyeClassifier' -Recurse -Force
         shell: pwsh
 
-      - name: Compiler l'installateur (RallyeClassifierSetup.exe)
-        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DStageDir=C:\rc\RallyeClassifier installer.iss'
+      - name: Determiner le nom de sortie
+        id: outname
+        run: |
+          $edition = "${{ inputs.edition }}"
+          if ([string]::IsNullOrEmpty($edition)) { $edition = "licensed" }
+          if ($edition -eq "free") {
+            echo "name=RallyeClassifierSetup_libre" >> $env:GITHUB_OUTPUT
+          } else {
+            echo "name=RallyeClassifierSetup" >> $env:GITHUB_OUTPUT
+          }
+        shell: pwsh
+
+      - name: Compiler l'installateur
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DStageDir=C:\rc\RallyeClassifier /DOutputName=${{ steps.outname.outputs.name }} installer.iss'
         shell: pwsh
 
       - name: Publier le zip (secours)
@@ -121,9 +155,9 @@ jobs:
           path: classifier/dist/RallyeClassifier_windows.zip
           retention-days: 30
 
-      - name: Publier l'installateur (a envoyer aux clients)
+      - name: Publier l'installateur (a envoyer)
         uses: actions/upload-artifact@v4
         with:
           name: RallyeClassifier-windows-installer
-          path: classifier/dist/RallyeClassifierSetup.exe
+          path: classifier/dist/${{ steps.outname.outputs.name }}.exe
           retention-days: 30

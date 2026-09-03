@@ -27,6 +27,7 @@ from engine_router import run_pipeline_for_model
 from montage import (build_titled_montage, build_auto_montage,
                      get_video_duration, VIDEO_EXTENSIONS)
 from log_setup import get_logger
+from edition import LICENSE_REQUIRED
 
 log = get_logger("app_ctk")
 
@@ -2084,10 +2085,18 @@ class App(ctk.CTk):
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(0, weight=1)
 
-        self.license = licensing.load()
-        self.auth_view = self._build_auth_view()
-        self.app_view = self._build_app_view()
-        self._render()
+        if LICENSE_REQUIRED:
+            self.license = licensing.load()
+            self.auth_view = self._build_auth_view()
+            self.app_view = self._build_app_view()
+            self._render()
+        else:
+            # Edition libre (LICENSE_REQUIRED = False, figee a la
+            # compilation) : pas de connexion, pas de restriction de
+            # fonctionnalites, on va direct a l'appli.
+            self.license = None
+            self.app_view = self._build_app_view()
+            self.show("classify")
 
     # ── Aiguillage connexion / application ──────────────────────────
     def _render(self):
@@ -2167,7 +2176,6 @@ class App(ctk.CTk):
         sidebar.grid(row=0, column=0, sticky="nsew")
         sidebar.grid_propagate(False)
         sidebar.grid_columnconfigure(0, weight=1)
-        sidebar.grid_rowconfigure(5, weight=1)  # espace élastique
 
         ctk.CTkLabel(sidebar, text="🏁  Adrille", font=F_TITLE).grid(
             row=0, column=0, padx=20, pady=(24, 18), sticky="w")
@@ -2176,30 +2184,39 @@ class App(ctk.CTk):
         self.nav_montage = self._nav_button(sidebar, 3, "  Montage", "montage")
         self.nav_help = self._nav_button(sidebar, 4, "  Aide", "help")
 
-        # Espace utilisateur
-        user = ctk.CTkFrame(sidebar, corner_radius=12)
-        user.grid(row=6, column=0, padx=12, pady=(0, 8), sticky="ew")
-        user.grid_columnconfigure(1, weight=1)
-        self.user_avatar = ctk.CTkLabel(user, text="", width=42, height=42, corner_radius=21,
-                                        fg_color=BRAND_RED, text_color="white",
-                                        font=("Segoe UI", 16, "bold"))
-        self.user_avatar.grid(row=0, column=0, rowspan=2, padx=10, pady=10)
-        self.user_name = ctk.CTkLabel(user, text="", anchor="w", font=("Segoe UI", 12, "bold"))
-        self.user_name.grid(row=0, column=1, sticky="sw", padx=(0, 10))
-        self.user_plan = ctk.CTkLabel(user, text="", anchor="w", text_color="gray",
-                                      font=("Segoe UI", 10))
-        self.user_plan.grid(row=1, column=1, sticky="nw", padx=(0, 10))
+        if LICENSE_REQUIRED:
+            sidebar.grid_rowconfigure(5, weight=1)  # espace élastique
 
-        self.logout_btn = ctk.CTkButton(sidebar, text="Se déconnecter", height=30,
-                                        fg_color="transparent", border_width=1,
-                                        border_color=("gray70", "gray40"),
-                                        text_color=("gray20", "gray85"),
-                                        hover_color=MUTED_HOVER, command=self._logout)
-        self.logout_btn.grid(row=7, column=0, padx=12, pady=(0, 12), sticky="ew")
+            # Espace utilisateur
+            user = ctk.CTkFrame(sidebar, corner_radius=12)
+            user.grid(row=6, column=0, padx=12, pady=(0, 8), sticky="ew")
+            user.grid_columnconfigure(1, weight=1)
+            self.user_avatar = ctk.CTkLabel(user, text="", width=42, height=42, corner_radius=21,
+                                            fg_color=BRAND_RED, text_color="white",
+                                            font=("Segoe UI", 16, "bold"))
+            self.user_avatar.grid(row=0, column=0, rowspan=2, padx=10, pady=10)
+            self.user_name = ctk.CTkLabel(user, text="", anchor="w", font=("Segoe UI", 12, "bold"))
+            self.user_name.grid(row=0, column=1, sticky="sw", padx=(0, 10))
+            self.user_plan = ctk.CTkLabel(user, text="", anchor="w", text_color="gray",
+                                          font=("Segoe UI", 10))
+            self.user_plan.grid(row=1, column=1, sticky="nw", padx=(0, 10))
+
+            self.logout_btn = ctk.CTkButton(sidebar, text="Se déconnecter", height=30,
+                                            fg_color="transparent", border_width=1,
+                                            border_color=("gray70", "gray40"),
+                                            text_color=("gray20", "gray85"),
+                                            hover_color=MUTED_HOVER, command=self._logout)
+            self.logout_btn.grid(row=7, column=0, padx=12, pady=(0, 12), sticky="ew")
+            appearance_row = 8
+        else:
+            # Pas de compte a afficher (edition libre) : l'espace elastique
+            # pousse directement le bloc Apparence en bas de la sidebar.
+            sidebar.grid_rowconfigure(4, weight=1)
+            appearance_row = 5
 
         # Apparence : switch moderne à icônes clair / sombre / système
         appearance = ctk.CTkFrame(sidebar, fg_color="transparent")
-        appearance.grid(row=8, column=0, padx=12, pady=(0, 18), sticky="ew")
+        appearance.grid(row=appearance_row, column=0, padx=12, pady=(0, 18), sticky="ew")
         appearance.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(appearance, text="Apparence", text_color="gray",
                      font=("Segoe UI", 11)).grid(row=0, column=0, sticky="w", pady=(0, 4))

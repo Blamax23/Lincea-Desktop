@@ -19,6 +19,15 @@
   #define StageDir "dist\RallyeClassifier"
 #endif
 
+; OutputName : permet de compiler la version "libre" (edition.py avec
+; LICENSE_REQUIRED = False, voir build_windows_exe.bat free) sous un nom de
+; fichier distinct de la version normale, pour ne pas ecraser l'un avec
+; l'autre quand on build les deux localement. Meme AppId dans les deux cas :
+; c'est le meme logiciel, une seule "case" dans Applications par machine.
+#ifndef OutputName
+  #define OutputName "RallyeClassifierSetup"
+#endif
+
 #define MyAppName "RallyeClassifier"
 #define MyAppVersion "1.0"
 #define MyAppExeName "RallyeClassifier.exe"
@@ -33,7 +42,7 @@ DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputDir=dist
-OutputBaseFilename=RallyeClassifierSetup
+OutputBaseFilename={#OutputName}
 Compression=lzma2
 SolidCompression=yes
 ; Admin necessaire pour installer dans Program Files ET pour ajouter
