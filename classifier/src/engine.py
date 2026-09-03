@@ -97,6 +97,32 @@ VOTE_NONLIST_PENALTY = 4.0
 # 100x ecraser un mauvais vu 14x (les panneaux sont desormais geres en amont par
 # le modele YOLO entraine sur des negatifs).
 VOTE_CONSENSUS_CAP = 30
+# Poids de la confiance de detection YOLO dans le score global d'une lecture
+# (en plus de la confiance OCR elle-meme + bonus format/startlist).
+VOTE_YOLO_CONF_WEIGHT = 0.6
+
+# ── Pretraitement des crops avant OCR (build_ocr_variants) ─────────────────────
+OCR_MIN_CROP_PX = 3           # crop plus petit dans un sens -> rejete (degenere)
+OCR_MAX_BBOX_RATIO = 20       # ratio largeur/hauteur au-dela -> bbox aberrante
+# Upscale adaptatif : on vise une dimension mini ~160px (optimal PP-OCRv4).
+# Crucial pour les petits crops (numero lointain ~30px), sinon l'etage de
+# detection de PaddleOCR ne trouve aucune zone de texte -> 0 lecture.
+OCR_UPSCALE_TARGET_PX = 160.0
+OCR_UPSCALE_MIN_SCALE = 2.0
+OCR_UPSCALE_MAX_SCALE = 6.0
+OCR_PAD_MIN_PX = 8            # marge mini autour du crop redimensionne
+OCR_PAD_RATIO = 0.12          # marge = max(OCR_PAD_MIN_PX, ratio * plus petit cote)
+OCR_CLAHE_CLIP_LIMIT = 3.0
+OCR_CLAHE_TILE_GRID = (8, 8)
+OCR_ADAPTIVE_THRESH_BLOCK = 31
+OCR_ADAPTIVE_THRESH_C = 5
+
+# ── Fusion des passages (_merge_passages) ───────────────────────────────────────
+# Fenetre de fusion = max(passage_gap_seconds * PASSAGE_MERGE_GAP_MULTIPLIER,
+# PASSAGE_MERGE_MIN_WINDOW_SEC) : au moins ce plancher meme si l'ecart entre
+# passages configure est tres petit.
+PASSAGE_MERGE_GAP_MULTIPLIER = 3.0
+PASSAGE_MERGE_MIN_WINDOW_SEC = 4.0
 # Early-accept : on arrete l'OCR d'un passage des qu'un numero est sur. Criteres
 # stricts pour ne court-circuiter QUE les cas evidents (les ambigus continuent).
 EARLY_ACCEPT_MIN_CANDIDATES = 5     # nb mini de crops lus avant d'autoriser l'arret
@@ -135,26 +161,26 @@ def build_ocr_variants(crop, fast=False):
     h, w = crop.shape[:2]
     # Garde-fou : un crop vide ou a ratio extreme (ex. 200x2) fait crasher Paddle
     # ("Tensor holds no memory"). On rejette / on assainit avant tout traitement.
-    if h < 3 or w < 3:
+    if h < OCR_MIN_CROP_PX or w < OCR_MIN_CROP_PX:
         return []
     ratio = max(h, w) / max(1, min(h, w))
-    if ratio > 20:  # bbox aberrante, pas un numero exploitable
+    if ratio > OCR_MAX_BBOX_RATIO:  # bbox aberrante, pas un numero exploitable
         return []
-    # Upscale adaptatif : on vise une dimension mini ~160px (optimal PP-OCRv4).
-    # Crucial pour les petits crops (numero lointain ~30px), sinon l'etage de
-    # detection de PaddleOCR ne trouve aucune zone de texte -> 0 lecture.
-    scale = min(6.0, max(2.0, 160.0 / max(1, min(h, w))))
+    scale = min(OCR_UPSCALE_MAX_SCALE,
+               max(OCR_UPSCALE_MIN_SCALE, OCR_UPSCALE_TARGET_PX / max(1, min(h, w))))
     resized = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     # Marge autour du crop : le texte colle souvent au bord, ce qui fait echouer
     # la detection. Une bordure (par replication) lui donne de l'air.
-    pad = max(8, int(min(resized.shape[:2]) * 0.12))
+    pad = max(OCR_PAD_MIN_PX, int(min(resized.shape[:2]) * OCR_PAD_RATIO))
     resized = cv2.copyMakeBorder(resized, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
     gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
     # CLAHE : récupère les numéros au soleil / faible contraste local
-    clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8)).apply(gray)
+    clahe = cv2.createCLAHE(clipLimit=OCR_CLAHE_CLIP_LIMIT,
+                            tileGridSize=OCR_CLAHE_TILE_GRID).apply(gray)
     # Seuil adaptatif : robuste aux reflets et à l'éclairage non uniforme
     adaptive = cv2.adaptiveThreshold(clahe, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-                                     cv2.THRESH_BINARY, 31, 5)
+                                     cv2.THRESH_BINARY,
+                                     OCR_ADAPTIVE_THRESH_BLOCK, OCR_ADAPTIVE_THRESH_C)
     # Mode rapide : 2 variantes au lieu de 4 (gray + seuil adaptatif) -> ~2x moins d'OCR.
     if fast:
         return [("gray", gray), ("adaptive", adaptive)]
@@ -299,16 +325,24 @@ def extract_clip(src_path: str, start_sec: float, duration_sec: float, out_path:
 
 
 # ── Décision d'un passage (vote multi-frames) ──────────────────────────────────
-def _decide_passage(passage_candidates, ocr, startlist, cfg, tmp_path, debug=False):
-    number_stats = {}
-    ocr_log = {}  # debug_id -> liste des lectures OCR (mode diagnostic)
+def _pool_candidates(passage_candidates, cfg, debug=False):
+    """Selectionne et ordonne les crops a soumettre a l'OCR pour un passage.
 
+    1) Filtre par nettete (repli sur tous les candidats si aucun n'atteint
+       le seuil - mieux vaut lire du flou que ne rien lire).
+    2) Garde jusqu'a 2 boxes par frame (numero ET sponsor eventuel, sinon on
+       risque de ne lire que le sponsor).
+    3) Sous-echantillonne UNIFORMEMENT dans le temps plutot que par
+       "meilleure nettete x confiance" : un sticker/sponsor tres net peut
+       sinon monopoliser le top analyse alors que le VRAI numero, vu sur
+       bien plus de frames mais un peu moins net, se ferait exclure. Le
+       reste du vote (consensus par nombre de frames) suppose que la
+       MAJORITE des frames lues appartient au vrai numero.
+    """
     sharp = [c for c in passage_candidates if c["sharpness"] >= cfg["sharpness_min"]]
     if not sharp:
         sharp = passage_candidates
 
-    # Garder jusqu'à 2 boxes par frame : si YOLO sort le numéro ET un sponsor,
-    # on garde les DEUX (sinon on risque de ne lire que le sponsor).
     by_frame = {}
     for c in sharp:
         by_frame.setdefault(c["frame_index"], []).append(c)
@@ -317,19 +351,58 @@ def _decide_passage(passage_candidates, ocr, startlist, cfg, tmp_path, debug=Fal
         boxes.sort(key=lambda c: (c["yolo_conf"], c["area"]), reverse=True)
         pooled.extend(boxes[:2])
 
-    # ÉCHANTILLONNAGE TEMPOREL UNIFORME (au lieu du "top par netteté×confiance").
-    # Pourquoi : un sticker/sponsor très net et contrasté (ex: "0S") peut avoir une
-    # confiance×netteté élevée sur quelques frames et MONOPOLISER le top analysé,
-    # alors que le VRAI numéro ("97"), vu sur bien plus de frames mais un peu moins
-    # net, se fait exclure. En répartissant les crops lus sur TOUTE la durée du
-    # passage, la MAJORITÉ des frames l'emporte — ce qui est le comportement attendu.
     pooled.sort(key=lambda c: (c["frame_index"], -c["yolo_conf"]))
     limit = 60 if debug else cfg["top_k_candidates"]
-    if len(pooled) > limit:
-        step = len(pooled) / limit
-        ocr_candidates = [pooled[min(int(i * step), len(pooled) - 1)] for i in range(limit)]
-    else:
-        ocr_candidates = pooled
+    if len(pooled) <= limit:
+        return pooled
+    step = len(pooled) / limit
+    return [pooled[min(int(i * step), len(pooled) - 1)] for i in range(limit)]
+
+
+def _score_number(stat, startlist):
+    """Calcule le score final d'un numero candidat a partir de ses stats
+    accumulees (frames vues, confiance moyenne, format, presence startlist).
+    Renvoie l'entree telle qu'exposee dans `ranked` (voir _decide_passage)."""
+    distinct = len(stat["frames"])
+    avg_conf = stat["sum_conf"] / stat["n_reads"] if stat["n_reads"] else 0.0
+    # Consensus plafonne : neutralise les faux positifs persistants (panneaux).
+    eff_distinct = min(distinct, VOTE_CONSENSUS_CAP)
+    # Consensus PONDERE par la confiance AU CARRE : un numero vu souvent mais lu
+    # mollement (ex: "0S" 12x a 0.64) ne bat plus un numero vu moins souvent mais
+    # lu parfaitement (ex: "97" 6x a 0.96). Le carre accentue les lectures sures.
+    weighted_consensus = eff_distinct * (avg_conf ** 2)
+    # Malus hors-liste (seulement si une liste de depart est fournie).
+    nonlist_malus = VOTE_NONLIST_PENALTY if (startlist and not stat["in_startlist"]) else 0.0
+    final_score = (
+        weighted_consensus * VOTE_CONSENSUS_WEIGHT
+        + (VOTE_FORMAT_BONUS if stat["valid_format"] else 0.0)
+        + (VOTE_STARTLIST_BONUS if stat["in_startlist"] else 0.0)
+        - nonlist_malus
+    )
+    return {
+        "text": None,  # rempli par l'appelant (_rank), qui connait la cle
+        "distinct_frames": distinct, "avg_conf": round(avg_conf, 4),
+        "in_startlist": stat["in_startlist"], "final_score": round(final_score, 4),
+    }
+
+
+def _rank(number_stats, startlist):
+    """Score chaque numero candidat et renvoie (winner, ranked) tries du
+    meilleur au moins bon score (puis frames distinctes, puis confiance)."""
+    ranked = []
+    for number, stat in number_stats.items():
+        entry = _score_number(stat, startlist)
+        entry["text"] = number
+        ranked.append(entry)
+    ranked.sort(key=lambda x: (x["final_score"], x["distinct_frames"], x["avg_conf"]), reverse=True)
+    winner = ranked[0] if ranked else None
+    return winner, ranked
+
+
+def _decide_passage(passage_candidates, ocr, startlist, cfg, tmp_path, debug=False):
+    number_stats = {}
+    ocr_log = {}  # debug_id -> liste des lectures OCR (mode diagnostic)
+    ocr_candidates = _pool_candidates(passage_candidates, cfg, debug)
 
     for ci, candidate in enumerate(ocr_candidates, start=1):
         had_reading = False
@@ -367,7 +440,7 @@ def _decide_passage(passage_candidates, ocr, startlist, cfg, tmp_path, debug=Fal
 
                 fb = VOTE_FORMAT_BONUS if valid_format else 0.0
                 sb = VOTE_STARTLIST_BONUS if in_startlist else 0.0
-                global_score = ocr_conf + candidate["yolo_conf"] * 0.6 + fb + sb
+                global_score = ocr_conf + candidate["yolo_conf"] * VOTE_YOLO_CONF_WEIGHT + fb + sb
 
                 stat = number_stats.get(normalized)
                 if stat is None:
@@ -409,30 +482,7 @@ def _decide_passage(passage_candidates, ocr, startlist, cfg, tmp_path, debug=Fal
                 and _early_accept_ready(number_stats, startlist)):
             break
 
-    ranked = []
-    for number, stat in number_stats.items():
-        distinct = len(stat["frames"])
-        avg_conf = stat["sum_conf"] / stat["n_reads"] if stat["n_reads"] else 0.0
-        # Consensus plafonne : neutralise les faux positifs persistants (panneaux).
-        eff_distinct = min(distinct, VOTE_CONSENSUS_CAP)
-        # Consensus PONDERE par la confiance AU CARRE : un numero vu souvent mais lu
-        # mollement (ex: "0S" 12x a 0.64) ne bat plus un numero vu moins souvent mais
-        # lu parfaitement (ex: "97" 6x a 0.96). Le carre accentue les lectures sures.
-        weighted_consensus = eff_distinct * (avg_conf ** 2)
-        # Malus hors-liste (seulement si une liste de depart est fournie).
-        nonlist_malus = VOTE_NONLIST_PENALTY if (startlist and not stat["in_startlist"]) else 0.0
-        final_score = (
-            weighted_consensus * VOTE_CONSENSUS_WEIGHT
-            + (VOTE_FORMAT_BONUS if stat["valid_format"] else 0.0)
-            + (VOTE_STARTLIST_BONUS if stat["in_startlist"] else 0.0)
-            - nonlist_malus
-        )
-        ranked.append({
-            "text": number, "distinct_frames": distinct, "avg_conf": round(avg_conf, 4),
-            "in_startlist": stat["in_startlist"], "final_score": round(final_score, 4),
-        })
-    ranked.sort(key=lambda x: (x["final_score"], x["distinct_frames"], x["avg_conf"]), reverse=True)
-    winner = ranked[0] if ranked else None
+    winner, ranked = _rank(number_stats, startlist)
     return winner, number_stats, ocr_log, ranked
 
 
@@ -742,7 +792,8 @@ def _merge_passages(passages, passage_gap_seconds):
     def _keyrank(p):
         return (1 if p.get("detected_number") else 0, p.get("distinct_frames", 0))
 
-    merge_window = max(passage_gap_seconds * 3.0, 4.0)
+    merge_window = max(passage_gap_seconds * PASSAGE_MERGE_GAP_MULTIPLIER,
+                       PASSAGE_MERGE_MIN_WINDOW_SEC)
     fused = []
     for p in all_passages:
         if not fused:

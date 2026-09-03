@@ -97,6 +97,32 @@ VOTE_NONLIST_PENALTY = 4.0
 # 100x ecraser un mauvais vu 14x (les panneaux sont desormais geres en amont par
 # le modele YOLO entraine sur des negatifs).
 VOTE_CONSENSUS_CAP = 30
+# Poids de la confiance de detection YOLO dans le score global d'une lecture
+# (en plus de la confiance OCR elle-meme + bonus format/startlist).
+VOTE_YOLO_CONF_WEIGHT = 0.6
+
+# ── Pretraitement des crops avant OCR (build_ocr_variants) ─────────────────────
+OCR_MIN_CROP_PX = 3           # crop plus petit dans un sens -> rejete (degenere)
+OCR_MAX_BBOX_RATIO = 20       # ratio largeur/hauteur au-dela -> bbox aberrante
+# Upscale adaptatif : on vise une dimension mini ~160px (optimal PP-OCRv4).
+# Crucial pour les petits crops (numero lointain ~30px), sinon l'etage de
+# detection de PaddleOCR ne trouve aucune zone de texte -> 0 lecture.
+OCR_UPSCALE_TARGET_PX = 160.0
+OCR_UPSCALE_MIN_SCALE = 2.0
+OCR_UPSCALE_MAX_SCALE = 6.0
+OCR_PAD_MIN_PX = 8            # marge mini autour du crop redimensionne
+OCR_PAD_RATIO = 0.12          # marge = max(OCR_PAD_MIN_PX, ratio * plus petit cote)
+OCR_CLAHE_CLIP_LIMIT = 3.0
+OCR_CLAHE_TILE_GRID = (8, 8)
+OCR_ADAPTIVE_THRESH_BLOCK = 31
+OCR_ADAPTIVE_THRESH_C = 5
+
+# ── Fusion des passages (_merge_passages) ───────────────────────────────────────
+# Fenetre de fusion = max(passage_gap_seconds * PASSAGE_MERGE_GAP_MULTIPLIER,
+# PASSAGE_MERGE_MIN_WINDOW_SEC) : au moins ce plancher meme si l'ecart entre
+# passages configure est tres petit.
+PASSAGE_MERGE_GAP_MULTIPLIER = 3.0
+PASSAGE_MERGE_MIN_WINDOW_SEC = 4.0
 # Early-accept : on arrete l'OCR d'un passage des qu'un numero est sur. Criteres
 # stricts pour ne court-circuiter QUE les cas evidents (les ambigus continuent).
 EARLY_ACCEPT_MIN_CANDIDATES = 5     # nb mini de crops lus avant d'autoriser l'arret
@@ -135,26 +161,26 @@ def build_ocr_variants(crop, fast=False):
     h, w = crop.shape[:2]
     # Garde-fou : un crop vide ou a ratio extreme (ex. 200x2) fait crasher Paddle
     # ("Tensor holds no memory"). On rejette / on assainit avant tout traitement.
-    if h < 3 or w < 3:
+    if h < OCR_MIN_CROP_PX or w < OCR_MIN_CROP_PX:
         return []
     ratio = max(h, w) / max(1, min(h, w))
-    if ratio > 20:  # bbox aberrante, pas un numero exploitable
+    if ratio > OCR_MAX_BBOX_RATIO:  # bbox aberrante, pas un numero exploitable
         return []
-    # Upscale adaptatif : on vise une dimension mini ~160px (optimal PP-OCRv4).
-    # Crucial pour les petits crops (numero lointain ~30px), sinon l'etage de
-    # detection de PaddleOCR ne trouve aucune zone de texte -> 0 lecture.
-    scale = min(6.0, max(2.0, 160.0 / max(1, min(h, w))))
+    scale = min(OCR_UPSCALE_MAX_SCALE,
+               max(OCR_UPSCALE_MIN_SCALE, OCR_UPSCALE_TARGET_PX / max(1, min(h, w))))
     resized = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
     # Marge autour du crop : le texte colle souvent au bord, ce qui fait echouer
     # la detection. Une bordure (par replication) lui donne de l'air.
-    pad = max(8, int(min(resized.shape[:2]) * 0.12))
+    pad = max(OCR_PAD_MIN_PX, int(min(resized.shape[:2]) * OCR_PAD_RATIO))
     resized = cv2.copyMakeBorder(resized, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
     gray = cv2.cvtColor(resized, cv2.COLOR_BGR2GRAY)
     # CLAHE : récupère les numéros au soleil / faible contraste local
-    clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(8, 8)).apply(gray)
+    clahe = cv2.createCLAHE(clipLimit=OCR_CLAHE_CLIP_LIMIT,
+                            tileGridSize=OCR_CLAHE_TILE_GRID).apply(gray)
     # Seuil adaptatif : robuste aux reflets et à l'éclairage non uniforme
     adaptive = cv2.adaptiveThreshold(clahe, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
-                                     cv2.THRESH_BINARY, 31, 5)
+                                     cv2.THRESH_BINARY,
+                                     OCR_ADAPTIVE_THRESH_BLOCK, OCR_ADAPTIVE_THRESH_C)
     # Mode rapide : 2 variantes au lieu de 4 (gray + seuil adaptatif) -> ~2x moins d'OCR.
     if fast:
         return [("gray", gray), ("adaptive", adaptive)]
@@ -299,16 +325,24 @@ def extract_clip(src_path: str, start_sec: float, duration_sec: float, out_path:
 
 
 # ── Décision d'un passage (vote multi-frames) ──────────────────────────────────
-def _decide_passage(passage_candidates, ocr, startlist, cfg, tmp_path, debug=False):
-    number_stats = {}
-    ocr_log = {}  # debug_id -> liste des lectures OCR (mode diagnostic)
+def _pool_candidates(passage_candidates, cfg, debug=False):
+    """Selectionne et ordonne les crops a soumettre a l'OCR pour un passage.
 
+    1) Filtre par nettete (repli sur tous les candidats si aucun n'atteint
+       le seuil - mieux vaut lire du flou que ne rien lire).
+    2) Garde jusqu'a 2 boxes par frame (numero ET sponsor eventuel, sinon on
+       risque de ne lire que le sponsor).
+    3) Sous-echantillonne UNIFORMEMENT dans le temps plutot que par
+       "meilleure nettete x confiance" : un sticker/sponsor tres net peut
+       sinon monopoliser le top analyse alors que le VRAI numero, vu sur
+       bien plus de frames mais un peu moins net, se ferait exclure. Le
+       reste du vote (consensus par nombre de frames) suppose que la
+       MAJORITE des frames lues appartient au vrai numero.
+    """
     sharp = [c for c in passage_candidates if c["sharpness"] >= cfg["sharpness_min"]]
     if not sharp:
         sharp = passage_candidates
 
-    # Garder jusqu'à 2 boxes par frame : si YOLO sort le numéro ET un sponsor,
-    # on garde les DEUX (sinon on risque de ne lire que le sponsor).
     by_frame = {}
     for c in sharp:
         by_frame.setdefault(c["frame_index"], []).append(c)
@@ -317,19 +351,58 @@ def _decide_passage(passage_candidates, ocr, startlist, cfg, tmp_path, debug=Fal
         boxes.sort(key=lambda c: (c["yolo_conf"], c["area"]), reverse=True)
         pooled.extend(boxes[:2])
 
-    # ÉCHANTILLONNAGE TEMPOREL UNIFORME (au lieu du "top par netteté×confiance").
-    # Pourquoi : un sticker/sponsor très net et contrasté (ex: "0S") peut avoir une
-    # confiance×netteté élevée sur quelques frames et MONOPOLISER le top analysé,
-    # alors que le VRAI numéro ("97"), vu sur bien plus de frames mais un peu moins
-    # net, se fait exclure. En répartissant les crops lus sur TOUTE la durée du
-    # passage, la MAJORITÉ des frames l'emporte — ce qui est le comportement attendu.
     pooled.sort(key=lambda c: (c["frame_index"], -c["yolo_conf"]))
     limit = 60 if debug else cfg["top_k_candidates"]
-    if len(pooled) > limit:
-        step = len(pooled) / limit
-        ocr_candidates = [pooled[min(int(i * step), len(pooled) - 1)] for i in range(limit)]
-    else:
-        ocr_candidates = pooled
+    if len(pooled) <= limit:
+        return pooled
+    step = len(pooled) / limit
+    return [pooled[min(int(i * step), len(pooled) - 1)] for i in range(limit)]
+
+
+def _score_number(stat, startlist):
+    """Calcule le score final d'un numero candidat a partir de ses stats
+    accumulees (frames vues, confiance moyenne, format, presence startlist).
+    Renvoie l'entree telle qu'exposee dans `ranked` (voir _decide_passage)."""
+    distinct = len(stat["frames"])
+    avg_conf = stat["sum_conf"] / stat["n_reads"] if stat["n_reads"] else 0.0
+    # Consensus plafonne : neutralise les faux positifs persistants (panneaux).
+    eff_distinct = min(distinct, VOTE_CONSENSUS_CAP)
+    # Consensus PONDERE par la confiance AU CARRE : un numero vu souvent mais lu
+    # mollement (ex: "0S" 12x a 0.64) ne bat plus un numero vu moins souvent mais
+    # lu parfaitement (ex: "97" 6x a 0.96). Le carre accentue les lectures sures.
+    weighted_consensus = eff_distinct * (avg_conf ** 2)
+    # Malus hors-liste (seulement si une liste de depart est fournie).
+    nonlist_malus = VOTE_NONLIST_PENALTY if (startlist and not stat["in_startlist"]) else 0.0
+    final_score = (
+        weighted_consensus * VOTE_CONSENSUS_WEIGHT
+        + (VOTE_FORMAT_BONUS if stat["valid_format"] else 0.0)
+        + (VOTE_STARTLIST_BONUS if stat["in_startlist"] else 0.0)
+        - nonlist_malus
+    )
+    return {
+        "text": None,  # rempli par l'appelant (_rank), qui connait la cle
+        "distinct_frames": distinct, "avg_conf": round(avg_conf, 4),
+        "in_startlist": stat["in_startlist"], "final_score": round(final_score, 4),
+    }
+
+
+def _rank(number_stats, startlist):
+    """Score chaque numero candidat et renvoie (winner, ranked) tries du
+    meilleur au moins bon score (puis frames distinctes, puis confiance)."""
+    ranked = []
+    for number, stat in number_stats.items():
+        entry = _score_number(stat, startlist)
+        entry["text"] = number
+        ranked.append(entry)
+    ranked.sort(key=lambda x: (x["final_score"], x["distinct_frames"], x["avg_conf"]), reverse=True)
+    winner = ranked[0] if ranked else None
+    return winner, ranked
+
+
+def _decide_passage(passage_candidates, ocr, startlist, cfg, tmp_path, debug=False):
+    number_stats = {}
+    ocr_log = {}  # debug_id -> liste des lectures OCR (mode diagnostic)
+    ocr_candidates = _pool_candidates(passage_candidates, cfg, debug)
 
     for ci, candidate in enumerate(ocr_candidates, start=1):
         had_reading = False
@@ -367,7 +440,7 @@ def _decide_passage(passage_candidates, ocr, startlist, cfg, tmp_path, debug=Fal
 
                 fb = VOTE_FORMAT_BONUS if valid_format else 0.0
                 sb = VOTE_STARTLIST_BONUS if in_startlist else 0.0
-                global_score = ocr_conf + candidate["yolo_conf"] * 0.6 + fb + sb
+                global_score = ocr_conf + candidate["yolo_conf"] * VOTE_YOLO_CONF_WEIGHT + fb + sb
 
                 stat = number_stats.get(normalized)
                 if stat is None:
@@ -409,30 +482,7 @@ def _decide_passage(passage_candidates, ocr, startlist, cfg, tmp_path, debug=Fal
                 and _early_accept_ready(number_stats, startlist)):
             break
 
-    ranked = []
-    for number, stat in number_stats.items():
-        distinct = len(stat["frames"])
-        avg_conf = stat["sum_conf"] / stat["n_reads"] if stat["n_reads"] else 0.0
-        # Consensus plafonne : neutralise les faux positifs persistants (panneaux).
-        eff_distinct = min(distinct, VOTE_CONSENSUS_CAP)
-        # Consensus PONDERE par la confiance AU CARRE : un numero vu souvent mais lu
-        # mollement (ex: "0S" 12x a 0.64) ne bat plus un numero vu moins souvent mais
-        # lu parfaitement (ex: "97" 6x a 0.96). Le carre accentue les lectures sures.
-        weighted_consensus = eff_distinct * (avg_conf ** 2)
-        # Malus hors-liste (seulement si une liste de depart est fournie).
-        nonlist_malus = VOTE_NONLIST_PENALTY if (startlist and not stat["in_startlist"]) else 0.0
-        final_score = (
-            weighted_consensus * VOTE_CONSENSUS_WEIGHT
-            + (VOTE_FORMAT_BONUS if stat["valid_format"] else 0.0)
-            + (VOTE_STARTLIST_BONUS if stat["in_startlist"] else 0.0)
-            - nonlist_malus
-        )
-        ranked.append({
-            "text": number, "distinct_frames": distinct, "avg_conf": round(avg_conf, 4),
-            "in_startlist": stat["in_startlist"], "final_score": round(final_score, 4),
-        })
-    ranked.sort(key=lambda x: (x["final_score"], x["distinct_frames"], x["avg_conf"]), reverse=True)
-    winner = ranked[0] if ranked else None
+    winner, ranked = _rank(number_stats, startlist)
     return winner, number_stats, ocr_log, ranked
 
 
@@ -664,6 +714,70 @@ def export_recap_from_folder(output_dir) -> Optional[str]:
         return None
 
 
+# ── Chargement YOLO + OCR (partagé vidéo/photo) ────────────────────────────────
+def _load_yolo_and_ocr(model_file, ocr_choice, recognition_only, cfg, emit):
+    """Charge le modele YOLO (+ device/acceleration) et l'OCR PaddleOCR.
+    Renvoie (model, infer_kwargs, ocr, yolo_imgsz_override).
+    yolo_imgsz_override n'est pas None que si un modele EXPORTE (imgsz fige) est utilise.
+    """
+    emit("info", message="Chargement YOLO...")
+    yolo_device, yolo_half = _select_device()
+    exported, baked_imgsz = _find_exported_model(model_file)
+    use_exported = exported is not None
+    yolo_imgsz_override = None
+    if use_exported:
+        model = YOLO(str(exported))
+        if baked_imgsz:
+            yolo_imgsz_override = int(baked_imgsz)
+        # Un modèle compilé gère lui-même sa précision/device.
+        yolo_half = False
+        yolo_device = None
+        emit("info", message=f"⚡ Modèle accéléré : {exported.name} "
+                             f"(imgsz {yolo_imgsz_override}) — précision identique, beaucoup plus rapide")
+    else:
+        model = YOLO(str(model_file))
+        emit("info", message=f"YOLO tourne sur : {_device_label(yolo_device)}"
+                             + (" (FP16)" if yolo_half else ""))
+    if (not use_exported) and yolo_device == "cpu":
+        emit("info", message="⚠️ CPU détecté : la haute résolution sera lente. "
+                             "GPU NVIDIA + torch CUDA = 10-50x plus rapide (voir doc).")
+    # kwargs d'inference YOLO : on ne passe 'device'/'half' que s'ils servent
+    # (half est deprecie cote ultralytics et logge un warning a chaque appel
+    # meme a False -> on l'omet sauf sur GPU NVIDIA ou il apporte vraiment ~2x).
+    infer_kwargs = {}
+    if yolo_device is not None:
+        infer_kwargs["device"] = yolo_device
+    if yolo_half:
+        infer_kwargs["half"] = True
+
+    emit("info", message="Chargement OCR...")
+    # Choix de l'OCR. "mobile" (defaut) = rapide ; "server" = plus precis mais
+    # ~3-4x plus lent sur CPU. (Le Vision LLM sera branche ici plus tard.)
+    if ocr_choice == "server":
+        det_name, rec_name = "PP-OCRv5_server_det", "PP-OCRv5_server_rec"
+    else:
+        det_name, rec_name = "PP-OCRv5_mobile_det", "PP-OCRv5_mobile_rec"
+    emit("info", message=f"OCR : {ocr_choice}")
+    ocr = PaddleOCR(
+        text_detection_model_name=det_name,
+        text_recognition_model_name=rec_name,
+        use_doc_orientation_classify=False,
+        use_doc_unwarping=False,
+        use_textline_orientation=False,
+    )
+    # Reconnaissance seule (option vitesse) : on saute l'etage de detection.
+    if recognition_only:
+        try:
+            from paddleocr import TextRecognition
+            cfg["rec_predictor"] = TextRecognition(model_name=rec_name)
+            emit("info", message="Reconnaissance seule activée (OCR plus rapide).")
+        except Exception as exc:
+            emit("info", message=f"Reconnaissance seule indisponible ({exc}) — OCR complet utilisé.")
+            cfg["recognition_only"] = False
+
+    return model, infer_kwargs, ocr, yolo_imgsz_override
+
+
 def _merge_passages(passages, passage_gap_seconds):
     """Fusionne les passages adjacents dans le temps qui sont probablement le
     meme vehicule scinde (breve perte de detection) : reunit les morceaux
@@ -678,7 +792,8 @@ def _merge_passages(passages, passage_gap_seconds):
     def _keyrank(p):
         return (1 if p.get("detected_number") else 0, p.get("distinct_frames", 0))
 
-    merge_window = max(passage_gap_seconds * 3.0, 4.0)
+    merge_window = max(passage_gap_seconds * PASSAGE_MERGE_GAP_MULTIPLIER,
+                       PASSAGE_MERGE_MIN_WINDOW_SEC)
     fused = []
     for p in all_passages:
         if not fused:
@@ -773,59 +888,10 @@ def run_basic_pipeline(
     has_ffmpeg = ffmpeg_available()
     script_start = perf_counter()
 
-    emit("info", message="Chargement YOLO...")
-    yolo_device, yolo_half = _select_device()
-    exported, baked_imgsz = _find_exported_model(model_file)
-    use_exported = exported is not None
-    if use_exported:
-        model = YOLO(str(exported))
-        if baked_imgsz:
-            yolo_imgsz = int(baked_imgsz)
-        # Un modèle compilé gère lui-même sa précision/device.
-        yolo_half = False
-        yolo_device = None
-        emit("info", message=f"⚡ Modèle accéléré : {exported.name} "
-                             f"(imgsz {yolo_imgsz}) — précision identique, beaucoup plus rapide")
-    else:
-        model = YOLO(str(model_file))
-        emit("info", message=f"YOLO tourne sur : {_device_label(yolo_device)}"
-                             + (" (FP16)" if yolo_half else ""))
-    if (not use_exported) and yolo_device == "cpu":
-        emit("info", message="⚠️ CPU détecté : la haute résolution sera lente. "
-                             "GPU NVIDIA + torch CUDA = 10-50x plus rapide (voir doc).")
-    # kwargs d'inference YOLO : on ne passe 'device'/'half' que s'ils servent
-    # (half est deprecie cote ultralytics et logge un warning a chaque appel
-    # meme a False -> on l'omet sauf sur GPU NVIDIA ou il apporte vraiment ~2x).
-    infer_kwargs = {}
-    if yolo_device is not None:
-        infer_kwargs["device"] = yolo_device
-    if yolo_half:
-        infer_kwargs["half"] = True
-
-    emit("info", message="Chargement OCR...")
-    # Choix de l'OCR. "mobile" (defaut) = rapide ; "server" = plus precis mais
-    # ~3-4x plus lent sur CPU. (Le Vision LLM sera branche ici plus tard.)
-    if ocr_choice == "server":
-        det_name, rec_name = "PP-OCRv5_server_det", "PP-OCRv5_server_rec"
-    else:
-        det_name, rec_name = "PP-OCRv5_mobile_det", "PP-OCRv5_mobile_rec"
-    emit("info", message=f"OCR : {ocr_choice}")
-    ocr = PaddleOCR(
-        text_detection_model_name=det_name,
-        text_recognition_model_name=rec_name,
-        use_doc_orientation_classify=False,
-        use_doc_unwarping=False,
-        use_textline_orientation=False,
-    )
-    # Reconnaissance seule (option vitesse) : on saute l'etage de detection.
-    if recognition_only:
-        try:
-            from paddleocr import TextRecognition
-            cfg["rec_predictor"] = TextRecognition(model_name=rec_name)
-            emit("info", message="Reconnaissance seule activée (OCR plus rapide).")
-        except Exception as exc:
-            emit("info", message=f"Reconnaissance seule indisponible ({exc}) — OCR complet utilisé.")
-            cfg["recognition_only"] = False
+    model, infer_kwargs, ocr, yolo_imgsz_override = _load_yolo_and_ocr(
+        model_file, ocr_choice, recognition_only, cfg, emit)
+    if yolo_imgsz_override:
+        yolo_imgsz = yolo_imgsz_override
 
     startlist = load_startlist(startlist_path)
     if startlist:
@@ -1161,6 +1227,252 @@ def run_basic_pipeline(
             break
 
     # Recap CSV (numero -> video/timecode/dossier/clip), meme apres un arret.
+    recap = write_recap_csv(output_path, done_map)
+    if recap:
+        summary["recap_csv"] = recap
+        emit("info", message=f"Récap écrit : {RECAP_FILE}")
+
+    summary["elapsed_seconds"] = round(perf_counter() - script_start, 3)
+    emit("finished", summary=summary, elapsed=format_elapsed(summary["elapsed_seconds"]))
+    return summary
+
+
+# ── Pipeline PHOTOS ─────────────────────────────────────────────────────────────
+# Une photo = UNE SEULE observation (pas de vote multi-frames possible). On
+# reutilise directement _decide_passage en lui donnant les candidats YOLO
+# trouves sur CETTE image (frame_index=0 pour tous). La fiabilite ne peut donc
+# pas se baser sur "vu sur plusieurs frames" (min_distinct_frames) : elle
+# repose sur la confiance de lecture, sauf si le numero figure sur la liste
+# des engages (qui fait alors autorite).
+PHOTO_RELIABLE_MIN_CONF = 0.80
+
+
+def run_photo_pipeline(
+    input_dir: str,
+    output_dir: str,
+    model_path: str,
+    resume: bool = True,
+    yolo_conf: float = 0.20,
+    yolo_imgsz: int = 960,
+    sharpness_min: float = 15.0,
+    ocr_min_confidence: float = 0.20,
+    top_k_candidates: int = 16,
+    startlist_path: Optional[str] = None,
+    startlist_strict: bool = False,
+    move_photo: bool = False,
+    ocr_choice: str = "mobile",
+    early_accept: bool = False,
+    fast_variants: bool = False,
+    recognition_only: bool = False,
+    debug: bool = False,
+    on_event: Optional[Callable[[dict], None]] = None,
+    stop_event: Optional[Event] = None,
+) -> dict:
+    input_path = Path(input_dir)
+    output_path = Path(output_dir)
+    model_file = Path(model_path)
+
+    if not input_path.exists():
+        raise FileNotFoundError(f"Dossier photos introuvable: {input_path}")
+    if not model_file.exists():
+        raise FileNotFoundError(f"Modele YOLO introuvable: {model_file}")
+    output_path.mkdir(parents=True, exist_ok=True)
+
+    # Reprise : memoire des photos deja traitees (survit a un arret/crash).
+    # Meme fichier _PROGRESS.json que le mode video -> un dossier de sortie
+    # peut melanger photos et videos sans se marcher dessus.
+    done_map = load_progress(output_path) if resume else {}
+
+    def record_photo(rel_key, status, passages_info, elapsed_s):
+        done_map[rel_key] = {
+            "status": status,
+            "passages": passages_info,
+            "elapsed_seconds": round(elapsed_s, 2),
+        }
+        save_progress(output_path, done_map)
+
+    cfg = {
+        "sharpness_min": sharpness_min,
+        "min_distinct_frames": 1,  # sans effet ici (voir PHOTO_RELIABLE_MIN_CONF)
+        "ocr_min_confidence": ocr_min_confidence,
+        "top_k_candidates": top_k_candidates,
+        "startlist_strict": startlist_strict,
+        "early_accept": early_accept,
+        "fast_variants": fast_variants,
+        "recognition_only": recognition_only,
+        "rec_predictor": None,
+    }
+
+    def emit(event_type: str, **payload) -> None:
+        if on_event is not None:
+            on_event({"type": event_type, **payload})
+
+    script_start = perf_counter()
+    model, infer_kwargs, ocr, yolo_imgsz_override = _load_yolo_and_ocr(
+        model_file, ocr_choice, recognition_only, cfg, emit)
+    if yolo_imgsz_override:
+        yolo_imgsz = yolo_imgsz_override
+
+    startlist = load_startlist(startlist_path)
+    if startlist:
+        emit("info", message=f"Liste d'engagés: {len(startlist)} numéros "
+                             f"({'strict' if startlist_strict else 'bonus'})")
+
+    output_resolved = output_path.resolve()
+    input_resolved = input_path.resolve()
+    if output_resolved in input_resolved.parents or output_resolved == input_resolved:
+        emit("info", message=(
+            "⚠️ Le dossier de sortie contient (ou est) le dossier d'entrée -> "
+            "aucune photo ne peut être trouvée. Choisis un dossier de sortie "
+            "SÉPARÉ, qui n'est ni parent ni ancêtre du dossier d'entrée."))
+
+    photo_files = sorted(
+        p for p in input_path.rglob("*")
+        if p.is_file()
+        and not p.name.startswith(".")
+        and p.suffix.lower() in PHOTO_EXTENSIONS
+        and output_resolved not in p.resolve().parents
+    )
+    emit("scan_done", total_videos=len(photo_files), input_dir=str(input_path))
+
+    summary = {
+        "total": len(photo_files), "success": 0, "no_ocr": 0, "errors": 0,
+        "passages_total": 0, "stopped": False, "elapsed_seconds": 0.0,
+    }
+    no_result_dir = output_path / NO_RESULT_FOLDER
+    no_result_dir.mkdir(parents=True, exist_ok=True)
+    tmp_path = output_path / "_tmp_ocr.jpg"
+
+    if resume and done_map:
+        emit("info", message=f"Reprise : {len(done_map)} photo(s) déjà traitée(s) "
+                             f"seront ignorée(s). (Décoche « Reprendre » pour tout refaire.)")
+
+    for index, photo_file in enumerate(photo_files, start=1):
+        if stop_event is not None and stop_event.is_set():
+            summary["stopped"] = True
+            emit("stopped", message="Arret demande par l'utilisateur")
+            break
+
+        rel = photo_file.relative_to(input_path).as_posix()
+        if resume and rel in done_map:
+            prev = done_map[rel]
+            st = prev.get("status", "success")
+            prev_pass = prev.get("passages") or []
+            if st == "success":
+                summary["success"] += 1
+                summary["passages_total"] += len([p for p in prev_pass if p.get("number")])
+            elif st in ("illegible", "no_ocr"):
+                summary["no_ocr"] += 1
+            elif st == "error":
+                summary["errors"] += 1
+            nums = ", ".join(p["number"] for p in prev_pass if p.get("number")) or None
+            emit("video_done", index=index, total=len(photo_files), video_name=photo_file.name,
+                 status=st, number=nums, passages=len(prev_pass),
+                 elapsed="déjà fait", skipped=True)
+            continue
+
+        photo_start = perf_counter()
+        emit("video_start", index=index, total=len(photo_files), video_name=photo_file.name)
+
+        frame = cv2.imread(str(photo_file))
+        if frame is None:
+            summary["errors"] += 1
+            emit("video_error", index=index, total=len(photo_files),
+                 video_name=photo_file.name, error="Image illisible")
+            continue
+
+        try:
+            results = model(frame, verbose=False, imgsz=yolo_imgsz, conf=yolo_conf, **infer_kwargs)
+        except Exception as exc:
+            summary["errors"] += 1
+            emit("video_error", index=index, total=len(photo_files),
+                 video_name=photo_file.name, error=str(exc))
+            continue
+
+        boxes = results[0].boxes.xyxy
+        confs = results[0].boxes.conf
+        candidates = []
+        for box, conf in zip(boxes, confs):
+            yc = float(conf)
+            if yc < yolo_conf:
+                continue
+            x1, y1, x2, y2 = map(int, box[:4])
+            crop = frame[y1:y2, x1:x2].copy()
+            if crop.size == 0:
+                continue
+            candidates.append({
+                "frame_index": 0, "crop": crop, "yolo_conf": yc,
+                "area": (x2 - x1) * (y2 - y1), "sharpness": laplacian_sharpness(crop),
+                "bbox": [x1, y1, x2, y2],
+            })
+
+        base_name = "_".join(photo_file.relative_to(input_path).with_suffix("").parts)
+        rec_status, rec_passages = None, None
+
+        if not candidates:
+            shutil.copy(str(photo_file), str(no_result_dir / photo_file.name))
+            summary["no_ocr"] += 1
+            emit("video_done", index=index, total=len(photo_files), video_name=photo_file.name,
+                 status="no_ocr", number=None, passages=0,
+                 elapsed=format_elapsed(perf_counter() - photo_start))
+            rec_status, rec_passages = "no_ocr", []
+        else:
+            winner, number_stats, ocr_log, ranked = _decide_passage(
+                candidates, ocr, startlist, cfg, tmp_path, debug=debug)
+            if winner is not None and not (is_valid_number(winner["text"]) or winner["in_startlist"]):
+                winner = None
+
+            if winner is None:
+                # YOLO a vu quelque chose mais l'OCR est illisible. Un sous-dossier
+                # par photo (comme en mode video par nom de video) : gather_crops()
+                # de review_ai attend une STRUCTURE EN SOUS-DOSSIERS sous _ILLISIBLE.
+                best = max(candidates, key=lambda c: c["sharpness"] * c["yolo_conf"], default=None)
+                illeg_dir = output_path / DOUBT_FOLDER / "_ILLISIBLE" / base_name
+                illeg_dir.mkdir(parents=True, exist_ok=True)
+                if best is not None:
+                    cv2.imwrite(str(illeg_dir / f"{base_name}_crop.jpg"), best["crop"])
+                shutil.copy(str(photo_file), str(illeg_dir / photo_file.name))
+                summary["no_ocr"] += 1
+                emit("video_done", index=index, total=len(photo_files), video_name=photo_file.name,
+                     status="illegible", number="illisible", passages=1,
+                     elapsed=format_elapsed(perf_counter() - photo_start))
+                rec_status = "illegible"
+                rec_passages = [{"number": None, "reliable": False, "timecode": None,
+                                 "folder": str(illeg_dir), "clip": None}]
+            else:
+                stat = number_stats[winner["text"]]
+                result = winner["text"]
+                # Fiabilite : pas de vote multi-frames sur une photo unique -> on se
+                # base sur la confiance de lecture (deja filtree par ocr_min_confidence)
+                # ou sur la liste des engages, qui fait toujours autorite.
+                reliable = winner["in_startlist"] or winner["avg_conf"] >= PHOTO_RELIABLE_MIN_CONF
+                folder = output_path / (result if reliable else os.path.join(DOUBT_FOLDER, result))
+                folder.mkdir(parents=True, exist_ok=True)
+                if stat.get("crop") is not None:
+                    cv2.imwrite(str(folder / f"{base_name}_crop.jpg"), stat["crop"])
+                dest = folder / photo_file.name
+                if move_photo:
+                    shutil.move(str(photo_file), str(dest))
+                else:
+                    shutil.copy(str(photo_file), str(dest))
+                summary["success"] += 1
+                summary["passages_total"] += 1
+                emit("video_done", index=index, total=len(photo_files), video_name=photo_file.name,
+                     status="success", number=result, passages=1,
+                     elapsed=format_elapsed(perf_counter() - photo_start))
+                rec_status = "success"
+                rec_passages = [{"number": result, "reliable": reliable, "timecode": None,
+                                 "folder": str(folder), "clip": str(dest)}]
+
+        if rec_status is not None and not summary["stopped"]:
+            record_photo(rel, rec_status, rec_passages, perf_counter() - photo_start)
+
+        if summary["stopped"]:
+            break
+
+    if tmp_path.exists():
+        tmp_path.unlink()
+
     recap = write_recap_csv(output_path, done_map)
     if recap:
         summary["recap_csv"] = recap
