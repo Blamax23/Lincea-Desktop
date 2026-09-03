@@ -26,6 +26,9 @@ import ai_models
 from engine_router import run_pipeline_for_model
 from montage import (build_titled_montage, build_auto_montage,
                      get_video_duration, VIDEO_EXTENSIONS)
+from log_setup import get_logger
+
+log = get_logger("app_ctk")
 
 if getattr(sys, "frozen", False):
     RESOURCE_DIR = Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
@@ -53,7 +56,7 @@ def load_dotenv():
                 if k and k not in os.environ:
                     os.environ[k] = v
         except Exception:
-            pass
+            log.exception("Echec lecture %s - variables (cle Gemini...) non chargees", envpath)
 
 
 def write_env_value(key: str, value: str):
@@ -63,7 +66,12 @@ def write_env_value(key: str, value: str):
         if ENV_FILE.is_file():
             lines = ENV_FILE.read_text(encoding="utf-8").splitlines()
     except Exception:
-        lines = []
+        # Ne PAS ecraser silencieusement un .env existant qu'on n'a pas pu
+        # relire : on annule l'ecriture plutot que de repartir d'un fichier
+        # vide (qui perdrait tout le contenu deja present).
+        log.exception("Echec lecture %s avant reecriture - ecriture de '%s' annulee "
+                      "pour ne pas perdre le contenu existant", ENV_FILE, key)
+        return
     out, found = [], False
     for ln in lines:
         if ln.strip().startswith(f"{key}="):
@@ -76,7 +84,7 @@ def write_env_value(key: str, value: str):
     try:
         ENV_FILE.write_text("\n".join(out) + "\n", encoding="utf-8")
     except Exception:
-        pass
+        log.exception("Echec ecriture %s - '%s' non sauvegarde", ENV_FILE, key)
 
 
 load_dotenv()  # charge la clé Gemini au démarrage (plus besoin de la passer en cmd)

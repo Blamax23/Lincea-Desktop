@@ -17,6 +17,9 @@ from typing import Callable, Optional, List, Dict
 from threading import Event
 
 from fftools import FFMPEG, ffmpeg_available
+from log_setup import get_logger
+
+log = get_logger("montage")
 
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv", ".m4v", ".wmv", ".mpg", ".mpeg", ".mts", ".m2ts", ".ts"}
 MONTAGES_FOLDER = "_MONTAGES"
@@ -326,6 +329,7 @@ def detect_window(clip_path: str, model, frame_step: int = 3,
     try:
         import cv2
     except Exception:
+        log.exception("cv2 indisponible - detection de fenetre impossible pour %s", clip_path)
         return None, None
     cap = cv2.VideoCapture(str(clip_path))
     if not cap.isOpened():

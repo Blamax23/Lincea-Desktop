@@ -16,6 +16,9 @@ from paddleocr import PaddleOCR
 from ultralytics import YOLO
 
 from fftools import FFMPEG, ffmpeg_available
+from log_setup import get_logger
+
+log = get_logger("engine")
 
 def _select_device():
     """Choisit le meilleur device pour YOLO sans rien changer au modèle.
@@ -474,7 +477,8 @@ def save_full_frame(video_path, frame_index, out_path) -> bool:
             cv2.imwrite(str(out_path), frame)
             return True
     except Exception:
-        pass
+        log.exception("Echec sauvegarde frame complete %s (video=%s, frame=%s)",
+                      out_path, video_path, frame_index)
     finally:
         cap.release()
     return False
@@ -572,6 +576,7 @@ def load_progress(output_dir) -> dict:
         try:
             return json.loads(p.read_text(encoding="utf-8"))
         except Exception:
+            log.exception("Progres illisible (%s) - reprise repartira de zero", p)
             return {}
     return {}
 
@@ -582,7 +587,8 @@ def save_progress(output_dir, done_map) -> None:
         p.write_text(json.dumps(done_map, ensure_ascii=False, indent=2, default=str),
                      encoding="utf-8")
     except Exception:
-        pass
+        log.exception("Echec ecriture progres (%s) - une interruption ici "
+                      "retraitera tout depuis le debut", p)
 
 
 def write_recap_csv(output_dir, done_map) -> Optional[str]:

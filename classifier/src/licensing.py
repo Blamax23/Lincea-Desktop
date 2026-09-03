@@ -27,6 +27,10 @@ from pathlib import Path
 from dataclasses import dataclass, asdict, field
 from datetime import datetime, timezone, timedelta
 
+from log_setup import get_logger
+
+log = get_logger("licensing")
+
 CACHE_DIR = Path.home() / ".rallye_classifier"
 CACHE_DIR.mkdir(parents=True, exist_ok=True)
 LICENSE_FILE = CACHE_DIR / "license.json"
@@ -99,7 +103,11 @@ def verify_license_jwt(token: str):
             return None
         return json.loads(_b64url_decode(payload_b64))
     except Exception:
-        return None  # token malformé, clé absente, cryptography manquant...
+        # Ne pas logger le token lui-meme (contenu signe mais pas a exposer
+        # inutilement dans un fichier local) - juste le fait que ca a echoue.
+        log.exception("Echec verification JWT licence (token malforme, cle absente, "
+                      "cryptography manquant...)")
+        return None
 
 
 # ── Persistance ─────────────────────────────────────────────────────
@@ -122,7 +130,7 @@ def load() -> License:
                 lic.expires_at = datetime.fromtimestamp(float(exp), timezone.utc).isoformat()
             return lic
         except Exception:
-            pass
+            log.exception("Echec lecture %s - repli sur non-connecte", LICENSE_FILE)
     return License()
 
 
@@ -131,16 +139,17 @@ def _save(lic: License) -> None:
         LICENSE_FILE.write_text(json.dumps(asdict(lic), ensure_ascii=False, indent=2),
                                 encoding="utf-8")
     except Exception:
-        pass
+        log.exception("Echec ecriture %s - la licence ne sera pas persistee "
+                      "(l'utilisateur devra se reconnecter)", LICENSE_FILE)
 
 
 def logout() -> None:
     try:
         LICENSE_FILE.unlink()
     except FileNotFoundError:
-        pass
+        pass  # deja absent, rien a faire
     except Exception:
-        pass
+        log.exception("Echec suppression %s pendant la deconnexion", LICENSE_FILE)
 
 
 # ── Configuration du serveur de licences ────────────────────────────
