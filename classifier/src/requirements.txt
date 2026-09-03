@@ -8,12 +8,12 @@ paddleocr==3.7.0
 # leve "A dependency error occurred during pipeline creation" au lancement.
 paddlex[ocr]==3.7.2
 paddlepaddle==3.3.1
-pdfplumber
-google-genai
+pdfplumber==0.11.10
+google-genai==2.10.0
 # Verification de la signature Ed25519 des licences (licensing.py).
 # Present transitivement via pdfplumber/google-genai, mais on en depend
 # desormais DIRECTEMENT -> on l'epingle pour eviter toute surprise.
 cryptography==49.0.0
 # Accélération (export modèle compilé, précision identique) :
-coremltools; sys_platform == "darwin"   # CoreML / Neural Engine (Mac Apple Silicon)
-openvino; sys_platform != "darwin"      # OpenVINO (CPU Intel, Windows/Linux)
+coremltools==9.0; sys_platform == "darwin"     # CoreML / Neural Engine (Mac Apple Silicon)
+openvino==2026.3.1; sys_platform != "darwin"   # OpenVINO (CPU Intel, Windows/Linux)
