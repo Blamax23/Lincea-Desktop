@@ -124,6 +124,13 @@ OCR_ADAPTIVE_THRESH_C = 5
 # passages configure est tres petit.
 PASSAGE_MERGE_GAP_MULTIPLIER = 3.0
 PASSAGE_MERGE_MIN_WINDOW_SEC = 4.0
+# Fusion de fragments PORTANT LE MEME NUMERO au-dela de la fenetre ci-dessus
+# (voir _merge_distant_same_number) : rattrape une occlusion plus longue que
+# la fenetre standard (voiture masquee par un batiment, un panneau...) sans
+# fusionner deux VRAIS passages distincts du meme numero (boucle de stage,
+# camera fixe revisitee) - au-dela de ce delai on suppose que c'est un second
+# passage reel.
+SAME_NUMBER_MERGE_MAX_GAP_SECONDS = 30.0
 # Early-accept : on arrete l'OCR d'un passage des qu'un numero est sur. Criteres
 # stricts pour ne court-circuiter QUE les cas evidents (les ambigus continuent).
 EARLY_ACCEPT_MIN_CANDIDATES = 5     # nb mini de crops lus avant d'autoriser l'arret
@@ -799,11 +806,13 @@ def _merge_passages(passages, passage_gap_seconds):
     """Fusionne les passages adjacents dans le temps qui sont probablement le
     meme vehicule scinde (breve perte de detection) : reunit les morceaux
     lisibles ET illisibles proches, mais ne fusionne JAMAIS deux passages
-    fiables entre eux (= deux vraies voitures distinctes).
+    fiables entre eux SAUF s'ils portent le MEME numero (= tres probablement
+    la meme voiture, coupee par une occlusion, relue differemment de chaque
+    cote). Deux fiables avec des numeros DIFFERENTS restent toujours deux
+    voitures distinctes.
 
     Extrait de run_basic_pipeline pour etre testable isolement (pas d'IO,
-    pas de dependance a cv2/YOLO/OCR - juste des dicts) ; comportement
-    inchange, voir test_passage_merge.py."""
+    pas de dependance a cv2/YOLO/OCR - juste des dicts) ; voir test_passage_merge.py."""
     all_passages = sorted(passages, key=lambda p: p["start_sec"])
 
     def _keyrank(p):
@@ -819,7 +828,10 @@ def _merge_passages(passages, passage_gap_seconds):
         prev = fused[-1]
         gap = p["start_sec"] - prev["end_sec"]
         both_reliable = prev.get("reliable", False) and p.get("reliable", False)
-        if gap <= merge_window and not both_reliable:
+        prev_num, p_num = prev.get("detected_number"), p.get("detected_number")
+        same_number = bool(prev_num) and bool(p_num) and prev_num == p_num
+        blocked = both_reliable and not same_number
+        if gap <= merge_window and not blocked:
             keep = prev if _keyrank(prev) >= _keyrank(p) else p
             keep["start_sec"] = min(prev["start_sec"], p["start_sec"])
             keep["end_sec"] = max(prev["end_sec"], p["end_sec"])
@@ -831,6 +843,38 @@ def _merge_passages(passages, passage_gap_seconds):
         else:
             fused.append(p)
     return fused
+
+
+def _merge_distant_same_number(detected_passages,
+                                max_gap_seconds=SAME_NUMBER_MERGE_MAX_GAP_SECONDS):
+    """Deuxieme passe, APRES _merge_passages : recolle des fragments qui portent
+    le MEME numero mais que la fenetre standard de _merge_passages n'a pas reunis
+    (occlusion plus longue - voiture masquee par un batiment, un autre vehicule...).
+
+    BORNEE dans le temps (max_gap_seconds), contrairement a l'ancienne version qui
+    fusionnait n'importe quels fragments de meme numero sans limite : sur une
+    video longue camera fixe, un meme numero peut legitimement repasser bien
+    plus tard (boucle de stage) - il ne faut pas creer un clip qui engloberait
+    alors tout l'intervalle entre les deux VRAIS passages.
+
+    N'attend QUE des passages avec un detected_number (voir l'appelant) ; trie
+    par start_sec, ne regarde pour chaque numero que le fragment fusionne le
+    PLUS RECENT (permet d'enchainer plusieurs occlusions successives)."""
+    ordered = sorted(detected_passages, key=lambda p: p["start_sec"])
+    result = []
+    last_by_number = {}  # numero -> entree fusionnee la plus recente dans `result`
+    for p in ordered:
+        num = p["detected_number"]
+        anchor = last_by_number.get(num)
+        if anchor is not None and 0 <= (p["start_sec"] - anchor["end_sec"]) <= max_gap_seconds:
+            anchor["start_sec"] = min(anchor["start_sec"], p["start_sec"])
+            anchor["end_sec"] = max(anchor["end_sec"], p["end_sec"])
+            anchor["distinct_frames"] = anchor.get("distinct_frames", 0) + p.get("distinct_frames", 0)
+            anchor["reliable"] = anchor.get("reliable", False) or p.get("reliable", False)
+        else:
+            result.append(p)
+            last_by_number[num] = p
+    return result
 
 
 # ── Pipeline principal ─────────────────────────────────────────────────────────
@@ -1117,21 +1161,11 @@ def run_basic_pipeline(
         detected = [p for p in fused if p.get("detected_number")]
         illegible = [p for p in fused if p.get("illegible")]
 
-        # Fusion par MEME numero (morceaux eloignes du meme vehicule).
+        # Fusion par MEME numero, bornee dans le temps (voir _merge_distant_same_number) :
+        # rattrape les occlusions plus longues que la fenetre de _merge_passages,
+        # sans fusionner deux VRAIS passages distincts du meme numero.
         if len(detected) > 1:
-            merged, order = {}, []
-            for p in detected:
-                num = p["detected_number"]
-                if num not in merged:
-                    merged[num] = p
-                    order.append(num)
-                else:
-                    m = merged[num]
-                    m["start_sec"] = min(m["start_sec"], p["start_sec"])
-                    m["end_sec"] = max(m["end_sec"], p["end_sec"])
-                    m["distinct_frames"] = m.get("distinct_frames", 0) + p.get("distinct_frames", 0)
-                    m["reliable"] = m.get("reliable", False) or p.get("reliable", False)
-            detected = [merged[n] for n in order]
+            detected = _merge_distant_same_number(detected)
 
         # ── Ecriture des images : CROP uniquement (plus de _full) ──────────
         for p in detected:
