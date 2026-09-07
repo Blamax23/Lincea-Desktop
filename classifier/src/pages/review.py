@@ -331,6 +331,11 @@ class ReviewPage(ctk.CTkFrame):
         self.clips_title.configure(text=f"Clips — {folder.name}")
         for w in self.clips_list.winfo_children():
             w.destroy()
+        # Repart du haut : sinon, en venant d'un dossier avec beaucoup de clips
+        # (scrollé tout en bas), la liste du nouveau dossier reste affichée à
+        # l'ancien défilement -> un dossier avec peu de clips (voire un seul)
+        # paraît vide tant qu'on n'a pas rescrollé à la main.
+        self.clips_list._parent_canvas.yview_moveto(0)
         self._clip_thumb_refs = []  # garde les CTkImage en vie
         self._clip_btns = []        # [(button, clip)] pour le surlignage
         self.clips_list.grid_columnconfigure(0, weight=1)
