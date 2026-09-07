@@ -331,6 +331,27 @@ def format_timecode(seconds: float) -> str:
     return f"{h:02d}h{m:02d}m{s:02d}s"
 
 
+def _dedupe_dest_path(dest: Path) -> Path:
+    """Renvoie un chemin disponible dans le meme dossier que `dest` : si le nom
+    est deja pris, essaie `<nom>_2<ext>`, `_3`, etc.
+
+    Sert a ecrire les vidéos/photos SOURCE (nom brut conserve, pas de fusion
+    multi-frames possible ici) : deux fichiers venant de cartes SD/GoPro
+    differentes qui redemarrent leur numerotation (ex: GOPR0001.MP4) peuvent
+    tomber dans le meme dossier de sortie. Sans ca, `shutil.copy`/`shutil.move`
+    ecrasent silencieusement le premier fichier par le second (perte
+    definitive si "Deplacer" est active, puisque l'original est deja parti)."""
+    if not dest.exists():
+        return dest
+    stem, suffix, parent = dest.stem, dest.suffix, dest.parent
+    n = 2
+    while True:
+        candidate = parent / f"{stem}_{n}{suffix}"
+        if not candidate.exists():
+            return candidate
+        n += 1
+
+
 def extract_clip(src_path: str, start_sec: float, duration_sec: float, out_path: str) -> bool:
     """Découpe un clip via ffmpeg (copie de flux rapide, ré-encodage en secours)."""
     fast = [
@@ -1199,7 +1220,7 @@ def run_basic_pipeline(
             ext = video_file.suffix
             if len(detected) == 1:
                 p = detected[0]
-                dest_video = os.path.join(p["folder_path"], video_file.name)
+                dest_video = str(_dedupe_dest_path(Path(p["folder_path"]) / video_file.name))
                 if move_video:
                     shutil.move(str(video_file), dest_video)
                 else:
@@ -1216,7 +1237,7 @@ def run_basic_pipeline(
                     if has_ffmpeg and extract_clip(str(video_file), start, duration, clip_path):
                         p["video_output"] = clip_path
                     else:
-                        fallback = os.path.join(p["folder_path"], video_file.name)
+                        fallback = str(_dedupe_dest_path(Path(p["folder_path"]) / video_file.name))
                         shutil.copy(str(video_file), fallback)
                         p["video_output"] = fallback
 
@@ -1255,7 +1276,7 @@ def run_basic_pipeline(
                 "folder": str(illeg_dir), "clip": None,
             } for p in illegible]
         else:
-            shutil.copy(str(video_file), str(no_result_dir / video_file.name))
+            shutil.copy(str(video_file), str(_dedupe_dest_path(no_result_dir / video_file.name)))
             summary["no_ocr"] += 1
             emit("video_done", index=index, total=len(video_files), video_name=video_file.name,
                  status="no_ocr", number=None, passages=0,
@@ -1461,7 +1482,7 @@ def run_photo_pipeline(
         rec_status, rec_passages = None, None
 
         if not candidates:
-            shutil.copy(str(photo_file), str(no_result_dir / photo_file.name))
+            shutil.copy(str(photo_file), str(_dedupe_dest_path(no_result_dir / photo_file.name)))
             summary["no_ocr"] += 1
             emit("video_done", index=index, total=len(photo_files), video_name=photo_file.name,
                  status="no_ocr", number=None, passages=0,
@@ -1501,7 +1522,7 @@ def run_photo_pipeline(
                 folder.mkdir(parents=True, exist_ok=True)
                 if stat.get("crop") is not None:
                     cv2.imwrite(str(folder / f"{base_name}_crop.jpg"), stat["crop"])
-                dest = folder / photo_file.name
+                dest = _dedupe_dest_path(folder / photo_file.name)
                 if move_photo:
                     shutil.move(str(photo_file), str(dest))
                 else:
