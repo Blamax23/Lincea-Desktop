@@ -3,6 +3,7 @@ classés, crée/supprime des dossiers-numéro.
 """
 import os
 import re
+import shutil
 import sys
 import subprocess
 from pathlib import Path
