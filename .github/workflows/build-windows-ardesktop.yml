@@ -117,11 +117,11 @@ jobs:
         with:
           name: RallyeClassifier-ARDesktop-windows-zip
           path: ARDesktop/dist/RallyeClassifier_windows.zip
-          retention-days: 30
+          retention-days: 7
 
       - name: Publier l'installateur (a envoyer)
         uses: actions/upload-artifact@v4
         with:
           name: RallyeClassifier-ARDesktop-windows-installer
           path: ARDesktop/dist/RallyeClassifierSetup.exe
-          retention-days: 30
+          retention-days: 7

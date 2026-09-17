@@ -153,11 +153,11 @@ jobs:
         with:
           name: RallyeClassifier-windows-zip
           path: classifier/dist/RallyeClassifier_windows.zip
-          retention-days: 30
+          retention-days: 7
 
       - name: Publier l'installateur (a envoyer)
         uses: actions/upload-artifact@v4
         with:
           name: RallyeClassifier-windows-installer
           path: classifier/dist/${{ steps.outname.outputs.name }}.exe
-          retention-days: 30
+          retention-days: 7
