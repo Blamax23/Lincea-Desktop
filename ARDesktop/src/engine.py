@@ -78,7 +78,7 @@ def _device_label(device) -> str:
     return "CPU"
 
 
-from rallye_common import (VALID_NUMBER_REGEX, VIDEO_EXTENSIONS, PHOTO_EXTENSIONS,
+from rallye_common import (VIDEO_EXTENSIONS, PHOTO_EXTENSIONS,
                            normalize_number as normalize_text, is_valid_number)
 
 NO_RESULT_FOLDER = "_SANS_RESULTAT"

@@ -32,6 +32,11 @@ jobs:
           python -m pip install -r src/requirements.txt pyinstaller pyinstaller-hooks-contrib
           python -m pip install -r dev-requirements.txt
 
+      - name: Analyse statique (pyflakes)
+        # Noms non definis (import oublie...) : invisibles pour py_compile,
+        # ils ne plantent qu'a l'execution chez l'utilisateur.
+        run: python -m pyflakes src tests
+
       - name: Tests (pytest)
         # Echoue vite (~qqs secondes) plutot que de decouvrir une regression
         # apres 25 min de build PyInstaller.

@@ -80,7 +80,6 @@ PRESETS = {
 
 def detect_machine() -> dict:
     """Détecte GPU / cœurs / RAM et recommande un préréglage qualité-temps."""
-    import os
     cores = os.cpu_count() or 4
     ram_gb = 0
     try:

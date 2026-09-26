@@ -5,7 +5,6 @@ perte de detection), sans jamais fusionner deux VRAIES voitures distinctes.
 Extraite de run_basic_pipeline() specifiquement pour etre testable ici -
 comportement inchange (voir commentaire dans engine.py).
 """
-import pytest
 
 from engine import _merge_passages
 
