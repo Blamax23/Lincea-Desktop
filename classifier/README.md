@@ -97,19 +97,32 @@ installateur (Inno Setup — raccourcis, désinstalleur, exclusion Windows
 Defender automatique). Le client double-clique, suit l'assistant, aucune
 installation de Python requise (PyInstaller embarque tout).
 
-Le même build peut aussi être lancé depuis GitHub Actions (voir
-`.github/workflows/build-windows.yml`) sans machine Windows locale.
+## CI/CD (GitHub Actions)
+
+- **CI** (`.github/workflows/ci.yml`) : à chaque push sur `main` et chaque
+  pull request touchant `classifier/` → analyse statique (pyflakes) puis tests.
+- **Livraison** (`.github/workflows/build-windows.yml`) : compile
+  l'installateur sur un runner Windows et le publie dans les **Releases** du
+  dépôt (pas en artefact : les artefacts comptent dans le quota de stockage).
+  - Version officielle : `git tag v1.2.0 && git push origin v1.2.0` → release
+    `v1.2.0` avec les deux éditions.
+  - Build de test : `gh workflow run "Build Windows EXE" -f edition=free` →
+    pré-release `build-<n>` (les 5 dernières sont conservées).
+- **Dependabot** propose chaque mois la mise à jour des actions GitHub.
 
 ## Tests
 
 ```bash
 pip install -r dev-requirements.txt
+python -m pyflakes src tests
 pytest tests/ -v
 ```
 
 Couvre la logique la plus critique et la moins visible en test manuel :
 normalisation/validité des numéros, fusion des passages, vote multi-frames
-(scoring, bonus/malus liste de départ, arrêt anticipé...).
+(scoring, bonus/malus liste de départ, arrêt anticipé...), liste des engagés,
+options Déplacer/Arrêter du moteur, déplacement de clips dans Vérifier, et
+démarrage complet de l'interface.
 
 ## Paramètres réglables dans l'interface
 
@@ -126,6 +139,7 @@ Tous regroupés dans des volets dépliables (valeurs par défaut entre parenthè
 - Ranger les vidéos (activé)
 - Marge des clips (5 s)
 - Déplacer au lieu de copier (désactivé) — attention : retire l'original
+  (sauf vidéo à plusieurs passages : découpée en clips, l'original est conservé)
 
 **Liste des engagés** : upload d'un CSV/txt/PDF (1 numéro par ligne) + mode strict optionnel
 

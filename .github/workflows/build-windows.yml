@@ -1,13 +1,30 @@
 name: Build Windows EXE
 
-# Compile l'exe Windows (x86-64) sur un vrai runner Windows, depuis ton Mac.
-# Lancement : onglet "Actions" du repo GitHub -> "Build Windows EXE" -> "Run workflow"
-# -> choisir l'edition (licensed = version vendue avec connexion/abonnement,
-# free = sans connexion, pour un usage de confiance type ami/beta - meme
-# code source, seul src/edition.py change au moment du build).
-# A la fin, telecharge l'artefact "RallyeClassifier-windows-installer".
+# Compile l'installateur Windows sur un vrai runner Windows et le publie en
+# GitHub Release. Pas d'artefact Actions : ils comptent dans le quota de
+# stockage de 2 Go (qui bloquait les builds), les Releases non.
+#
+# - Version officielle : pousser un tag vX.Y.Z
+#       git tag v1.2.0 && git push origin v1.2.0
+#   -> Release "v1.2.0" avec les 2 editions (licensed + libre), notes de
+#      version generees depuis les commits.
+#
+# - Build de test : lancement manuel (onglet Actions -> "Build Windows EXE"
+#   -> Run workflow, ou : gh workflow run "Build Windows EXE" -f edition=free)
+#   -> pre-release "build-<n>" avec l'edition choisie. Seules les 5 dernieres
+#      pre-releases "build-*" sont conservees.
+#
+# Editions : licensed = version vendue (connexion/abonnement) ; free = sans
+# connexion, pour un usage de confiance (ami, beta). Meme code source, seul
+# src/edition.py change au moment du build.
+#
+# La release reste en brouillon (invisible) tant que tous les builds n'ont
+# pas reussi.
 
 on:
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
     inputs:
       edition:
@@ -18,25 +35,81 @@ on:
         options:
           - licensed
           - free
-  push:
-    tags:
-      - "v*"                # edition licensed par defaut sur un tag v1.0, v1.1, ...
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
 
 jobs:
+  prepare:
+    name: Preparer la release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      editions: ${{ steps.release.outputs.editions }}
+    steps:
+      - id: release
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          EDITION: ${{ inputs.edition }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ "$REF_TYPE" = "tag" ]; then
+            tag="$REF_NAME"
+            version="${REF_NAME#v}"
+            editions='["licensed","free"]'
+            if ! gh release view "$tag" >/dev/null 2>&1; then
+              gh release create "$tag" --draft --verify-tag \
+                --title "RallyeClassifier $version" --generate-notes
+            fi
+          else
+            tag="build-$RUN_NUMBER"
+            version="build-$RUN_NUMBER"
+            editions="[\"$EDITION\"]"
+            if ! gh release view "$tag" >/dev/null 2>&1; then
+              gh release create "$tag" --draft --prerelease --target "$GITHUB_SHA" \
+                --title "Build de test n°$RUN_NUMBER ($EDITION)" \
+                --notes "Build manuel depuis $REF_NAME @ ${GITHUB_SHA::7}. Pas une version officielle."
+            fi
+          fi
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "editions=$editions"
+          } >> "$GITHUB_OUTPUT"
+
   build:
+    name: Build (${{ matrix.edition }})
+    needs: prepare
     runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: ${{ fromJSON(needs.prepare.outputs.editions) }}
     defaults:
       run:
         working-directory: classifier
+        shell: pwsh
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      EDITION: ${{ matrix.edition }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
-          lfs: true          # necessaire : apex-2.pt (154 Mo) est stocke via Git LFS
+          lfs: true          # necessaire : les modeles .pt sont stockes via Git LFS
 
       - name: Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
 
@@ -46,10 +119,13 @@ jobs:
           python -m pip install -r src/requirements.txt pyinstaller pyinstaller-hooks-contrib
           python -m pip install -r dev-requirements.txt
 
+      - name: Analyse statique (pyflakes)
+        run: python -m pyflakes src tests
+
       - name: Tests (pytest)
-        # Echoue vite (~qqs secondes) plutot que de decouvrir une regression
-        # apres 25 min de build PyInstaller.
-        run: pytest tests/ -v
+        # Echoue vite plutot que de decouvrir une regression apres 25 min de
+        # build PyInstaller. Sur Windows, les tests d'interface ont un vrai ecran.
+        run: python -m pytest tests -v
 
       - name: Telecharger ffmpeg (a embarquer)
         run: |
@@ -58,17 +134,14 @@ jobs:
           Expand-Archive -Path "$env:TEMP\ffmpeg.zip" -DestinationPath "$env:TEMP\ffmpeg" -Force
           Get-ChildItem -Path "$env:TEMP\ffmpeg" -Recurse -Filter ffmpeg.exe  | Select-Object -First 1 | ForEach-Object { Copy-Item $_.FullName src\bin\ffmpeg.exe -Force }
           Get-ChildItem -Path "$env:TEMP\ffmpeg" -Recurse -Filter ffprobe.exe | Select-Object -First 1 | ForEach-Object { Copy-Item $_.FullName src\bin\ffprobe.exe -Force }
-        shell: pwsh
 
       - name: Configurer l'edition (src/edition.py)
-        # LICENSE_REQUIRED = True par defaut dans le depot (edition
-        # "licensed"). Pour "free", on bascule a False juste avant le
-        # build PyInstaller - jamais commite, seul cet exe-la l'a en dur.
-        if: ${{ inputs.edition == 'free' }}
+        # LICENSE_REQUIRED = True dans le depot (edition "licensed"). Pour
+        # "free", on bascule a False juste avant PyInstaller - jamais commite.
+        if: ${{ matrix.edition == 'free' }}
         run: |
           (Get-Content src\edition.py) -replace 'LICENSE_REQUIRED = True', 'LICENSE_REQUIRED = False' | Set-Content src\edition.py
           Select-String -Path src\edition.py -Pattern 'LICENSE_REQUIRED'
-        shell: pwsh
 
       - name: Build PyInstaller
         run: |
@@ -111,53 +184,52 @@ jobs:
             --copy-metadata tiktoken `
             --copy-metadata tokenizers `
             src\app_ctk.py
-        shell: pwsh
 
-      - name: Zipper la distribution (envoi manuel a l'ancienne, garde en secours)
-        run: Compress-Archive -Path 'dist\RallyeClassifier\*' -DestinationPath 'dist\RallyeClassifier_windows.zip' -Force
-        shell: pwsh
+      - name: Noms des fichiers livres
+        id: names
+        run: |
+          $base = if ($env:EDITION -eq "free") { "RallyeClassifierSetup_libre" } else { "RallyeClassifierSetup" }
+          $zip = if ($env:EDITION -eq "free") { "RallyeClassifier_libre" } else { "RallyeClassifier" }
+          echo "setup=$base-$env:VERSION" >> $env:GITHUB_OUTPUT
+          echo "zip=$zip-$env:VERSION-windows.zip" >> $env:GITHUB_OUTPUT
+
+      - name: Zipper la distribution (envoi manuel, garde en secours)
+        run: Compress-Archive -Path 'dist\RallyeClassifier\*' -DestinationPath "dist\${{ steps.names.outputs.zip }}" -Force
 
       - name: Installer Inno Setup
         run: choco install innosetup -y --no-progress
-        shell: pwsh
 
       - name: Copier le build vers un chemin court (limite Windows 260 caracteres)
-        # Le checkout GitHub Actions cree un chemin deja long
-        # (D:\a\<repo>\<repo>\classifier\dist\...) ; combine aux chemins tres
-        # profonds des licences de torch (torch-2.13.0.dist-info\licenses\
-        # third_party\...\LICENSE), ca depasse 260 caracteres et Inno Setup
-        # plante a la compression avec "system cannot find the path specified".
+        # Le chemin du checkout (D:\a\<repo>\<repo>\classifier\dist\...) combine
+        # aux licences tres profondes de torch depasse 260 caracteres et fait
+        # planter Inno Setup ("system cannot find the path specified").
         run: |
           New-Item -ItemType Directory -Force -Path C:\rc | Out-Null
           Copy-Item -Path 'dist\RallyeClassifier' -Destination 'C:\rc\RallyeClassifier' -Recurse -Force
-        shell: pwsh
-
-      - name: Determiner le nom de sortie
-        id: outname
-        run: |
-          $edition = "${{ inputs.edition }}"
-          if ([string]::IsNullOrEmpty($edition)) { $edition = "licensed" }
-          if ($edition -eq "free") {
-            echo "name=RallyeClassifierSetup_libre" >> $env:GITHUB_OUTPUT
-          } else {
-            echo "name=RallyeClassifierSetup" >> $env:GITHUB_OUTPUT
-          }
-        shell: pwsh
 
       - name: Compiler l'installateur
-        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DStageDir=C:\rc\RallyeClassifier /DOutputName=${{ steps.outname.outputs.name }} installer.iss'
-        shell: pwsh
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DStageDir=C:\rc\RallyeClassifier "/DOutputName=${{ steps.names.outputs.setup }}" "/DMyAppVersion=$env:VERSION" installer.iss'
 
-      - name: Publier le zip (secours)
-        uses: actions/upload-artifact@v4
-        with:
-          name: RallyeClassifier-windows-zip
-          path: classifier/dist/RallyeClassifier_windows.zip
-          retention-days: 7
+      - name: Publier dans la release
+        run: gh release upload $env:TAG "dist\${{ steps.names.outputs.setup }}.exe" "dist\${{ steps.names.outputs.zip }}" --clobber
 
-      - name: Publier l'installateur (a envoyer)
-        uses: actions/upload-artifact@v4
-        with:
-          name: RallyeClassifier-windows-installer
-          path: classifier/dist/${{ steps.outname.outputs.name }}.exe
-          retention-days: 7
+  publish:
+    name: Publier la release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: Rendre la release visible
+        run: gh release edit "$TAG" --draft=false
+
+      - name: Ne garder que les 5 derniers builds de test
+        if: ${{ github.ref_type != 'tag' }}
+        run: |
+          gh release list --limit 100 --json tagName,isPrerelease,createdAt \
+            --jq '[.[] | select(.isPrerelease and (.tagName | startswith("build-")))]
+                  | sort_by(.createdAt) | reverse | .[5:] | .[].tagName' \
+          | while read -r old; do
+              gh release delete "$old" --yes --cleanup-tag
+            done

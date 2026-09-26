@@ -28,8 +28,13 @@
   #define OutputName "RallyeClassifierSetup"
 #endif
 
+; MyAppVersion : fournie par la CI (tag vX.Y.Z -> "X.Y.Z", build de test ->
+; "build-<n>"), via /DMyAppVersion=... ; "dev" pour un build local.
+#ifndef MyAppVersion
+  #define MyAppVersion "dev"
+#endif
+
 #define MyAppName "RallyeClassifier"
-#define MyAppVersion "1.0"
 #define MyAppExeName "RallyeClassifier.exe"
 #define MyAppPublisher "Adrille Rallye"
 

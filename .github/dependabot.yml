@@ -1,0 +1,8 @@
+version: 2
+updates:
+  # Ouvre une PR quand une action utilisee par les workflows a une nouvelle
+  # version (ex: fin de support d'une version de Node sur les runners).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

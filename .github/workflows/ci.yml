@@ -1,0 +1,76 @@
+name: CI
+
+# Verifie chaque push sur main et chaque pull request touchant l'app desktop :
+# analyse statique, puis tests (dont les tests d'interface, sur ecran virtuel).
+# Tourne sur Linux (rapide, minutes comptees x1) ; le build Windows rejoue les
+# memes verifications sur la vraie cible avant de compiler.
+#
+# Pas de cache pip : il compterait dans le quota de stockage Actions (2 Go),
+# le meme que celui des artefacts.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "classifier/**"
+      - ".github/workflows/ci.yml"
+  pull_request:
+    paths:
+      - "classifier/**"
+      - ".github/workflows/ci.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: classifier
+
+jobs:
+  lint:
+    name: Analyse statique (pyflakes)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - run: python -m pip install -r dev-requirements.txt
+
+      - run: python -m pyflakes src tests
+
+  test:
+    name: Tests (pytest)
+    needs: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # Sans LFS : les tests n'utilisent pas les vrais modeles YOLO.
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Dependances systeme
+        # xvfb : ecran virtuel pour les tests d'interface (Tk).
+        # libgl1 : bibliotheque requise par OpenCV sous Linux.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libgl1
+
+      - name: Dependances Python
+        # torch en version CPU : evite ~2 Go de CUDA inutiles pour les tests.
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+          python -m pip install -r src/requirements.txt -r dev-requirements.txt
+
+      - name: Tests
+        run: xvfb-run -a python -m pytest tests -v
