@@ -5,7 +5,6 @@ import os
 import re
 import sys
 import time
-import json
 import queue
 import shutil
 import threading
@@ -20,8 +19,10 @@ from engine_router import run_pipeline_for_model
 from log_setup import get_logger
 from theme import F_TITLE, F_SECTION, F_MONO, _MONO, BRAND_RED, MUTED_HOVER
 from widgets import outline_button, collapsible, path_row
-from app_common import (MODELS_DIR, PRESETS, detect_machine, load_timing_stats,
-                        save_timing_stats, human_duration, KeepAwake)
+from rallye_common import load_startlist
+from app_common import (MODELS_DIR, CACHE_DIR, PRESETS, detect_machine, load_timing_stats,
+                        save_timing_stats, human_duration, KeepAwake,
+                        _BASE_SEC, _OCR_FACTOR)
 
 log = get_logger("app_ctk")
 
@@ -363,7 +364,8 @@ class ClassifyPage(ctk.CTkFrame):
             try:
                 from review_ai import review_output
                 review_output(str(output_path), on_event=self.event_queue.put,
-                              stop_event=self.stop_event, workers=4)
+                              stop_event=self.stop_event, workers=4,
+                              startlist=load_startlist(self.startlist_path))
             except Exception as exc:
                 self.event_queue.put({"type": "fatal", "error": str(exc)})
             finally:
@@ -588,7 +590,8 @@ class ClassifyPage(ctk.CTkFrame):
                     try:
                         from review_ai import review_output
                         review_output(str(output_path), on_event=self.event_queue.put,
-                                      stop_event=self.stop_event, workers=4)
+                                      stop_event=self.stop_event, workers=4,
+                                      startlist=load_startlist(self.startlist_path))
                     except Exception as exc:
                         self.event_queue.put({"type": "info", "message": f"Review IA échouée : {exc}"})
             except Exception as exc:

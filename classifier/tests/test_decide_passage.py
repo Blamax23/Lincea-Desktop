@@ -9,7 +9,6 @@ traitement d'image reel (pas besoin de vraies photos de voitures pour
 tester des maths de scoring).
 """
 import numpy as np
-import pytest
 
 import engine
 from engine import _decide_passage

@@ -12,7 +12,31 @@ from tkinter import filedialog, messagebox, Label
 import customtkinter as ctk
 
 from theme import F_TITLE, F_SECTION
-from montage import VIDEO_EXTENSIONS
+from rallye_common import VIDEO_EXTENSIONS, dedupe_dest_path
+
+
+def _sidecar_pattern(clip_stem: str):
+    return re.compile(rf"(^|_){re.escape(clip_stem)}(?=_p\d{{2}}_|_full$|$)")
+
+
+def is_sidecar_of(jpg_stem: str, clip_stem: str) -> bool:
+    """Vrai si l'image (crop ou frame complete) appartient au clip.
+
+    Noms produits par le moteur : un clip multi-passages et son crop partagent
+    le meme radical ; une video rangee entiere garde son nom d'origine et ses
+    crops s'appellent <sous-dossiers_><nom>_pNN_<timecode>. Aucune hypothese
+    sur la marque de camera (Sony C0001, GoPro GOPR0001, DJI, iPhone...)."""
+    if jpg_stem in (clip_stem, f"{clip_stem}_full"):
+        return True
+    return re.search(rf"(^|_){re.escape(clip_stem)}_p\d{{2}}_", jpg_stem) is not None
+
+
+def rename_sidecar(jpg_stem: str, old_clip_stem: str, new_clip_stem: str) -> str:
+    """Radical de l'image une fois son clip renomme (ex: C0001 -> C0001_2),
+    pour qu'elle reste associee au bon clip."""
+    return _sidecar_pattern(old_clip_stem).sub(
+        lambda m: m.group(1) + new_clip_stem, jpg_stem, count=1)
+
 
 class ReviewPage(ctk.CTkFrame):
     """Vérification du tri avant publication.
@@ -287,16 +311,9 @@ class ReviewPage(ctk.CTkFrame):
 
     # ── Sélection ────────────────────────────────────────────────────────
     def _crop_for_clip(self, clip: Path):
-        """Le crop (.jpg) associé à un clip : on matche par le code caméra C\\d{4}
-        (ex: C0785) présent à la fois dans le nom de la vidéo et du crop."""
-        m = re.search(r"C\d{4}", clip.name)
-        if m:
-            code = m.group(0)
-            for f in sorted(clip.parent.glob("*.jpg")):
-                if code in f.name:
-                    return f
-        cand = clip.with_suffix(".jpg")
-        return cand if cand.exists() else None
+        """Le crop (.jpg) associé à un clip, à défaut sa frame complète."""
+        images = sorted(self._sidecars(clip), key=lambda f: (f.stem.endswith("_full"), f.name))
+        return images[0] if images else None
 
     @staticmethod
     def _image_thumb(path: Path, width: int = 76):
@@ -506,14 +523,11 @@ class ReviewPage(ctk.CTkFrame):
         self.clip_name.configure(text="")
 
     # ── Actions fichiers ─────────────────────────────────────────────────
-    def _sidecars(self, clip: Path):
-        """Crop(s) .jpg à déplacer/supprimer avec le clip — matchés par code C\\d{4}."""
-        m = re.search(r"C\d{4}", clip.name)
-        if not m:
-            return []
-        code = m.group(0)
+    @staticmethod
+    def _sidecars(clip: Path):
+        """Images (.jpg) à déplacer/supprimer avec le clip : crops + frame complète."""
         return [f for f in clip.parent.iterdir()
-                if f.is_file() and f.suffix.lower() == ".jpg" and code in f.name]
+                if f.is_file() and f.suffix.lower() == ".jpg" and is_sidecar_of(f.stem, clip.stem)]
 
     def _move_clip(self):
         if not self.current_clip:
@@ -524,10 +538,20 @@ class ReviewPage(ctk.CTkFrame):
             self.status.configure(text="Indique un numéro cible.")
             return
         dest = self.output_dir / target
+        clip = self.current_clip
+        if dest.resolve() == clip.parent.resolve():
+            self.status.configure(text=f"Le clip est déjà dans « {target} ».")
+            return
         dest.mkdir(parents=True, exist_ok=True)
         try:
-            for f in [self.current_clip] + self._sidecars(self.current_clip):
-                shutil.move(str(f), str(dest / f.name))
+            sidecars = self._sidecars(clip)
+            # Nom déjà pris dans la cible (ex: deux cartes SD avec un C0001.MP4) :
+            # on renomme au lieu d'écraser, et les images suivent le nouveau nom.
+            new_clip = dedupe_dest_path(dest / clip.name)
+            shutil.move(str(clip), str(new_clip))
+            for f in sidecars:
+                name = rename_sidecar(f.stem, clip.stem, new_clip.stem) + f.suffix
+                shutil.move(str(f), str(dedupe_dest_path(dest / name)))
         except Exception as exc:
             self.status.configure(text=f"Erreur déplacement : {exc}")
             return

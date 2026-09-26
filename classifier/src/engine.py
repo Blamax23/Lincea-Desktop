@@ -1,7 +1,6 @@
 import os
 os.environ["PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK"] = "True"
 
-import re
 import csv
 import json
 import shutil
@@ -78,8 +77,9 @@ def _device_label(device) -> str:
     return "CPU"
 
 
-from rallye_common import (VALID_NUMBER_REGEX, VIDEO_EXTENSIONS, PHOTO_EXTENSIONS,
-                           normalize_number as normalize_text, is_valid_number)
+from rallye_common import (VIDEO_EXTENSIONS, PHOTO_EXTENSIONS,
+                           normalize_number as normalize_text, is_valid_number,
+                           load_startlist, dedupe_dest_path)
 
 NO_RESULT_FOLDER = "_SANS_RESULTAT"
 DOUBT_FOLDER = "_A_VERIFIER"
@@ -147,22 +147,6 @@ EARLY_ACCEPT_MIN_CONF = 0.90        # avec une confiance moyenne >= ce seuil
 def laplacian_sharpness(image) -> float:
     gray = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     return float(cv2.Laplacian(gray, cv2.CV_64F).var())
-
-
-def load_startlist(path: Optional[str]):
-    if not path:
-        return None
-    p = Path(path)
-    if not p.exists():
-        return None
-    with open(p, newline="", encoding="utf-8") as f:
-        raw = f.read()
-    numbers = set()
-    for token in re.split(r"[\s,;]+", raw):
-        norm = normalize_text(token)
-        if norm and is_valid_number(norm):
-            numbers.add(norm)
-    return numbers or None
 
 
 def _make_ocr_tmp_path() -> Path:
@@ -331,25 +315,15 @@ def format_timecode(seconds: float) -> str:
     return f"{h:02d}h{m:02d}m{s:02d}s"
 
 
-def _dedupe_dest_path(dest: Path) -> Path:
-    """Renvoie un chemin disponible dans le meme dossier que `dest` : si le nom
-    est deja pris, essaie `<nom>_2<ext>`, `_3`, etc.
-
-    Sert a ecrire les vidéos/photos SOURCE (nom brut conserve, pas de fusion
-    multi-frames possible ici) : deux fichiers venant de cartes SD/GoPro
-    differentes qui redemarrent leur numerotation (ex: GOPR0001.MP4) peuvent
-    tomber dans le meme dossier de sortie. Sans ca, `shutil.copy`/`shutil.move`
-    ecrasent silencieusement le premier fichier par le second (perte
-    definitive si "Deplacer" est active, puisque l'original est deja parti)."""
-    if not dest.exists():
-        return dest
-    stem, suffix, parent = dest.stem, dest.suffix, dest.parent
-    n = 2
-    while True:
-        candidate = parent / f"{stem}_{n}{suffix}"
-        if not candidate.exists():
-            return candidate
-        n += 1
+def _transfer(src: Path, dest: Path, move: bool) -> Path:
+    """Copie (ou deplace si `move`) src vers dest, sans jamais ecraser un
+    fichier existant. Renvoie le chemin reellement ecrit."""
+    dest = dedupe_dest_path(dest)
+    if move:
+        shutil.move(str(src), str(dest))
+    else:
+        shutil.copy(str(src), str(dest))
+    return dest
 
 
 def extract_clip(src_path: str, start_sec: float, duration_sec: float, out_path: str) -> bool:
@@ -1167,11 +1141,19 @@ def run_basic_pipeline(
                         passage_state["current"],
                         key=lambda c: (c["yolo_conf"], c["area"]), reverse=True,
                     )[:400]
+            # Arret en cours de video : on n'ecrit RIEN pour elle (classer sur une
+            # analyse partielle rangerait une video multi-voitures sous le 1er
+            # numero vu). Elle n'est pas memorisee -> refaite entierement a la reprise.
+            if not summary["stopped"]:
+                close_passage()
         finally:
-            close_passage()
             cap.release()
             if tmp_path.exists():
                 tmp_path.unlink()
+
+        if summary["stopped"]:
+            emit("stopped", message="Arret demande par l'utilisateur")
+            break
 
         # ── Fusion des passages (lisibles ET illisibles) ───────────────────
         # Un seul vehicule peut etre scinde en plusieurs morceaux (brieve perte de
@@ -1220,12 +1202,8 @@ def run_basic_pipeline(
             ext = video_file.suffix
             if len(detected) == 1:
                 p = detected[0]
-                dest_video = str(_dedupe_dest_path(Path(p["folder_path"]) / video_file.name))
-                if move_video:
-                    shutil.move(str(video_file), dest_video)
-                else:
-                    shutil.copy(str(video_file), dest_video)
-                p["video_output"] = dest_video
+                p["video_output"] = str(_transfer(
+                    video_file, Path(p["folder_path"]) / video_file.name, move_video))
             else:
                 for p in detected:
                     start = max(0.0, p["start_sec"] - video_margin_seconds)
@@ -1237,9 +1215,13 @@ def run_basic_pipeline(
                     if has_ffmpeg and extract_clip(str(video_file), start, duration, clip_path):
                         p["video_output"] = clip_path
                     else:
-                        fallback = str(_dedupe_dest_path(Path(p["folder_path"]) / video_file.name))
-                        shutil.copy(str(video_file), fallback)
-                        p["video_output"] = fallback
+                        p["video_output"] = str(_transfer(
+                            video_file, Path(p["folder_path"]) / video_file.name, move=False))
+                if move_video:
+                    # Chaque passage a son propre clip : supprimer l'original
+                    # effacerait les images hors passages -> on le conserve.
+                    emit("info", message=f"{video_file.name} : {len(detected)} passages découpés "
+                                         f"en clips, original conservé dans l'entrée.")
 
         rec_status = None
         rec_passages = None
@@ -1260,9 +1242,9 @@ def run_basic_pipeline(
                 "clip": p.get("video_output"),
             } for p in detected]
         elif illegible and illeg_dir is not None:
-            # Numéro illisible : la vidéo EST copiée, avec ses crops, dans le dossier
+            # Numéro illisible : la vidéo va, avec ses crops, dans le dossier
             # au nom de la vidéo (_A_VERIFIER/_ILLISIBLE/<nom_video>/).
-            shutil.copy(str(video_file), str(illeg_dir / video_file.name))
+            _transfer(video_file, illeg_dir / video_file.name, move_video)
             summary["no_ocr"] += 1
             emit("video_done", index=index, total=len(video_files), video_name=video_file.name,
                  status="illegible", number="illisible", passages=len(illegible),
@@ -1276,7 +1258,7 @@ def run_basic_pipeline(
                 "folder": str(illeg_dir), "clip": None,
             } for p in illegible]
         else:
-            shutil.copy(str(video_file), str(_dedupe_dest_path(no_result_dir / video_file.name)))
+            _transfer(video_file, no_result_dir / video_file.name, move_video)
             summary["no_ocr"] += 1
             emit("video_done", index=index, total=len(video_files), video_name=video_file.name,
                  status="no_ocr", number=None, passages=0,
@@ -1284,19 +1266,12 @@ def run_basic_pipeline(
             rec_status = "no_ocr"
             rec_passages = []
 
-        # Reprise : on ne memorise la video que si elle a ete traitee ENTIEREMENT
-        # (un arret en plein milieu -> non enregistree -> refaite au prochain lancement).
-        if rec_status is not None and not summary["stopped"]:
-            record_video(rel, rec_status, rec_passages, perf_counter() - video_start)
+        record_video(rel, rec_status, rec_passages, perf_counter() - video_start)
 
         if debug and video_debug is not None and debug_dir is not None:
             with open(debug_dir / "analyse.json", "w", encoding="utf-8") as f:
                 json.dump(video_debug, f, ensure_ascii=False, indent=2, default=str)
             emit("info", message=f"[debug] crops + analyse.json écrits dans {debug_dir}")
-
-        if summary["stopped"]:
-            emit("stopped", message="Arret demande par l'utilisateur")
-            break
 
     # Recap CSV (numero -> video/timecode/dossier/clip), meme apres un arret.
     recap = write_recap_csv(output_path, done_map)
@@ -1482,7 +1457,7 @@ def run_photo_pipeline(
         rec_status, rec_passages = None, None
 
         if not candidates:
-            shutil.copy(str(photo_file), str(_dedupe_dest_path(no_result_dir / photo_file.name)))
+            _transfer(photo_file, no_result_dir / photo_file.name, move_photo)
             summary["no_ocr"] += 1
             emit("video_done", index=index, total=len(photo_files), video_name=photo_file.name,
                  status="no_ocr", number=None, passages=0,
@@ -1503,7 +1478,7 @@ def run_photo_pipeline(
                 illeg_dir.mkdir(parents=True, exist_ok=True)
                 if best is not None:
                     cv2.imwrite(str(illeg_dir / f"{base_name}_crop.jpg"), best["crop"])
-                shutil.copy(str(photo_file), str(illeg_dir / photo_file.name))
+                _transfer(photo_file, illeg_dir / photo_file.name, move_photo)
                 summary["no_ocr"] += 1
                 emit("video_done", index=index, total=len(photo_files), video_name=photo_file.name,
                      status="illegible", number="illisible", passages=1,
@@ -1522,11 +1497,7 @@ def run_photo_pipeline(
                 folder.mkdir(parents=True, exist_ok=True)
                 if stat.get("crop") is not None:
                     cv2.imwrite(str(folder / f"{base_name}_crop.jpg"), stat["crop"])
-                dest = _dedupe_dest_path(folder / photo_file.name)
-                if move_photo:
-                    shutil.move(str(photo_file), str(dest))
-                else:
-                    shutil.copy(str(photo_file), str(dest))
+                dest = _transfer(photo_file, folder / photo_file.name, move_photo)
                 summary["success"] += 1
                 summary["passages_total"] += 1
                 emit("video_done", index=index, total=len(photo_files), video_name=photo_file.name,

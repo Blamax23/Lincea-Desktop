@@ -218,7 +218,7 @@ def main():
     print(f"\nOK : {len(manifest)} images ecrites dans {out_dir}")
     print(f"  - {pos_dir}")
     print(f"  - {rates_dir}")
-    print(f"  - MANIFEST.csv (colonne 'indice_annotation' = quoi regarder)")
+    print("  - MANIFEST.csv (colonne 'indice_annotation' = quoi regarder)")
     print("\nImporte le dossier dans Roboflow et boxe UNIQUEMENT le vrai numero de course.")
 
 

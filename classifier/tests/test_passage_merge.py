@@ -6,7 +6,6 @@ voitures distinctes.
 Extraites de run_basic_pipeline() specifiquement pour etre testables ici -
 voir commentaires dans engine.py.
 """
-import pytest
 
 from engine import _merge_passages, _merge_distant_same_number
 

@@ -26,7 +26,6 @@ Usage CLI :
 import argparse
 import csv
 import os
-import re
 import socket
 import sys
 import time
@@ -35,9 +34,9 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable, Optional
 
-from rallye_common import (VIDEO_EXTENSIONS as VIDEO_EXTS, PHOTO_EXTENSIONS as PHOTO_EXTS,
+from rallye_common import (VIDEO_EXTENSIONS as VIDEO_EXTS,
                            MEDIA_EXTENSIONS as MEDIA_EXTS,
-                           normalize_number, is_valid_number)
+                           normalize_number, is_valid_number, load_startlist)
 # Modèle vision, configurable via .env (GEMINI_MODEL). Défaut = flash (accessible
 # sur la clé gratuite AI Studio). "gemini-2.5-pro" est meilleur MAIS souvent
 # inaccessible/quota nul en gratuit -> ne le mets que si ta clé a la facturation.
@@ -398,18 +397,6 @@ def review_output(
     return result
 
 
-def _load_startlist(path: Optional[str]):
-    if not path or not Path(path).exists():
-        return None
-    nums = set()
-    with open(path, encoding="utf-8") as f:
-        for token in re.split(r"[\s,;]+", f.read()):
-            n = normalize_number(token)
-            if n and is_valid_number(n):
-                nums.add(n)
-    return nums or None
-
-
 def main():
     ap = argparse.ArgumentParser(description="Review IA du classement (Gemini Flash, multi-thread).")
     ap.add_argument("output_dir", help="Dossier de sortie du tri (numéros + _A_VERIFIER)")
@@ -430,7 +417,7 @@ def main():
             print(e.get("message") or e)
 
     res = review_output(args.output_dir, workers=args.workers, move=not args.dry_run,
-                        startlist=_load_startlist(args.startlist), doubts_only=args.doubts_only,
+                        startlist=load_startlist(args.startlist), doubts_only=args.doubts_only,
                         rpm=args.rpm, on_event=log)
     if res["paused"]:
         sys.exit("Pause (pas d'internet). Relance la commande quand le réseau est revenu.")
