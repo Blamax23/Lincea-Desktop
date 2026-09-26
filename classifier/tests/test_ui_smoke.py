@@ -45,3 +45,25 @@ def test_pick_startlist_copies_into_cache(app, fresh_install, monkeypatch):
     app.pages["classify"]._pick_startlist()
 
     assert (cache / "startlist.csv").read_text(encoding="utf-8") == "12;47;103\n"
+
+
+def test_pick_startlist_from_pdf_keeps_only_numbers(app, fresh_install, monkeypatch):
+    import pages.classify as classify
+    import startlist_parser
+
+    pdf = fresh_install / "engages.pdf"
+    pdf.write_bytes(b"%PDF")
+    cache = fresh_install / "cache"
+    cache.mkdir()
+    monkeypatch.setattr(classify, "CACHE_DIR", cache)
+    monkeypatch.setattr(classify.filedialog, "askopenfilename", lambda **_kw: str(pdf))
+    monkeypatch.setattr(startlist_parser, "extract_pdf", lambda _path: [
+        {"numero": "12", "pilote": "Dupont", "copilote": "", "voiture": "Clio"},
+        {"numero": "47", "pilote": "Martin", "copilote": "", "voiture": "208"},
+    ])
+
+    page = app.pages["classify"]
+    page._pick_startlist()
+
+    assert (cache / "startlist.csv").read_text(encoding="utf-8") == "12\n47\n"
+    assert page.startlist_path == str(cache / "startlist.csv")

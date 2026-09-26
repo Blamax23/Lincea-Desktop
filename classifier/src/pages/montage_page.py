@@ -12,9 +12,12 @@ from tkinter import filedialog
 
 import customtkinter as ctk
 
+from log_setup import get_logger
 from theme import F_TITLE, F_SECTION, F_MONO
 from app_common import CACHE_DIR, MODELS_DIR, fmt_time, make_thumbnail
 from montage import build_auto_montage, get_video_duration, VIDEO_EXTENSIONS
+
+log = get_logger("montage_page")
 
 class MontagePage(ctk.CTkFrame):
     """Éditeur de montage : import, infos, clips réordonnables, découpe, export."""
@@ -182,7 +185,7 @@ class MontagePage(ctk.CTkFrame):
                 self._thumb_refs.append(te)
                 self.preview_end.configure(image=te, text="")
         except Exception:
-            pass
+            log.exception("Miniatures indisponibles pour %s", v["path"])
 
     # ── Génération ──
     def _mlog(self, msg):

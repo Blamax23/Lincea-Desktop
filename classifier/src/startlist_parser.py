@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Parseur de liste des engagés (startlist) -> CSV.
 
-Avale les formats croisés du rallye amateur :
-  - PDF texte (rallyego, FFSA...)  -> pdfplumber (tables / mots positionnels)
-  - PDF scanné                     -> OCR (PaddleOCR)
-  - Photo / capture d'ecran (.jpg/.png) d'un post Facebook -> OCR (PaddleOCR)
+PDF texte (rallyego, FFSA...) -> pdfplumber (tables, sinon mots positionnels).
+Utilise par l'app (bouton "Liste des engagés…" de Classer) et en ligne de
+commande.
 
 Sortie : un CSV  numero,pilote,copilote,voiture  qui sert à la fois
   - au moteur (croisement startlist),
@@ -15,12 +14,11 @@ Le CSV produit est destiné à une RELECTURE HUMAINE (l'écran d'édition dans
 l'app, ou simplement ouvrir le CSV) avant publication. Mieux vaut un import
 imparfait corrigé en 2 min qu'un faux automatique.
 
-Dépendances : pip install pdfplumber  (+ paddleocr déjà présent pour les images)
+Dépendance : pdfplumber
 
 Exemples
 --------
     python startlist_parser.py engages-montbr25.pdf -o startlist.csv
-    python startlist_parser.py liste_facebook.jpg   -o startlist.csv
 """
 import argparse
 import csv
@@ -121,40 +119,6 @@ def extract_pdf(path: Path) -> List[Dict]:
     return parse_text_lines(lines)
 
 
-# ── Image : OCR (réutilise PaddleOCR comme le moteur) ───────────────────────
-def extract_image(path: Path) -> List[Dict]:
-    try:
-        from paddleocr import PaddleOCR
-    except ImportError:
-        sys.exit("paddleocr requis pour lire une image. (déjà installé pour le moteur)")
-    import cv2
-    ocr = PaddleOCR(use_angle_cls=False, lang="fr", show_log=False)
-    img = cv2.imread(str(path))
-    if img is None:
-        sys.exit(f"Image illisible : {path}")
-    result = ocr.ocr(img, cls=False)
-    # Regroupe les boîtes OCR en lignes par position verticale.
-    boxes = []
-    for page in result or []:
-        for box, (text, conf) in page or []:
-            ys = [p[1] for p in box]
-            xs = [p[0] for p in box]
-            boxes.append((sum(ys) / 4, sum(xs) / 4, text))
-    boxes.sort(key=lambda b: (round(b[0] / 12), b[1]))
-    lines, cur, buf = [], None, []
-    for y, _x, text in boxes:
-        band = round(y / 12)
-        if cur is None or band == cur:
-            buf.append(text)
-        else:
-            lines.append(" ".join(buf))
-            buf = [text]
-        cur = band
-    if buf:
-        lines.append(" ".join(buf))
-    return parse_text_lines(lines)
-
-
 # ── Heuristique ligne -> {numero, pilote, copilote, voiture} ─────────────────
 def parse_text_lines(lines: List[str]) -> List[Dict]:
     """Repli générique : une ligne = un numéro en tête + le reste en noms/voiture.
@@ -180,9 +144,7 @@ def parse(path: Path) -> List[Dict]:
     ext = path.suffix.lower()
     if ext == ".pdf":
         return extract_pdf(path)
-    if ext in {".jpg", ".jpeg", ".png", ".bmp", ".tiff", ".webp"}:
-        return extract_image(path)
-    sys.exit(f"Format non supporté : {ext} (attendu : .pdf, .jpg, .png)")
+    sys.exit(f"Format non supporté : {ext} (attendu : .pdf)")
 
 
 def write_csv(rows: List[Dict], out_path: Path) -> None:
@@ -194,7 +156,7 @@ def write_csv(rows: List[Dict], out_path: Path) -> None:
 
 def main():
     ap = argparse.ArgumentParser(description="Liste des engagés -> CSV.")
-    ap.add_argument("input", help="Fichier startlist (.pdf, .jpg, .png)")
+    ap.add_argument("input", help="Fichier startlist (.pdf)")
     ap.add_argument("-o", "--out", default="startlist.csv", help="CSV de sortie")
     args = ap.parse_args()
 
@@ -204,7 +166,7 @@ def main():
 
     rows = parse(src)
     if not rows:
-        print("⚠️  Aucun engagé détecté. Vérifie le fichier (qualité image / PDF).")
+        print("⚠️  Aucun engagé détecté. Vérifie que le PDF contient du texte (pas un scan).")
     write_csv(rows, Path(args.out))
     print(f"✓ {len(rows)} engagés écrits dans {args.out}")
     print("  -> Ouvre le CSV et corrige les éventuelles erreurs avant publication.")

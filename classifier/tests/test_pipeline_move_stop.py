@@ -114,3 +114,53 @@ def test_stop_mid_video_writes_nothing_then_resume_classifies_once(setup):
 
     assert not video.exists()
     assert sorted(f.name for f in (out / "12").iterdir() if f.suffix == ".avi") == ["car.avi"]
+
+
+@pytest.fixture
+def photo_setup(tmp_path, monkeypatch):
+    inp, out = tmp_path / "entree", tmp_path / "sortie"
+    inp.mkdir()
+    photo = inp / "IMG_0001.jpg"
+    cv2.imwrite(str(photo), np.full((64, 64, 3), 128, np.uint8))
+    model_file = tmp_path / "fake.pt"
+    model_file.write_bytes(b"")
+
+    def run(yolo, number="12", **kwargs):
+        monkeypatch.setattr(engine, "_load_yolo_and_ocr",
+                            lambda *_a, **_k: (yolo, {}, None, None))
+        monkeypatch.setattr(engine, "_decide_passage", _fake_decide(number))
+        return engine.run_photo_pipeline(str(inp), str(out), str(model_file), **kwargs)
+
+    return run, photo, out
+
+
+def test_photo_reliable_is_moved_with_its_crop(photo_setup):
+    run, photo, out = photo_setup
+    summary = run(FakeYolo(), move_photo=True)
+    assert not photo.exists()
+    assert (out / "12" / "IMG_0001.jpg").exists()
+    assert (out / "12" / "IMG_0001_crop.jpg").exists()
+    assert (summary["success"], summary["passages_total"]) == (1, 1)
+
+
+def test_photo_no_result_is_copied(photo_setup):
+    run, photo, out = photo_setup
+    summary = run(FakeYolo(found=False))
+    assert photo.exists()
+    assert (out / engine.NO_RESULT_FOLDER / "IMG_0001.jpg").exists()
+    assert summary["no_ocr"] == 1
+
+
+def test_photo_illegible_goes_to_its_own_folder(photo_setup):
+    run, photo, out = photo_setup
+    run(FakeYolo(), number=None, move_photo=True)
+    assert (out / engine.DOUBT_FOLDER / "_ILLISIBLE" / "IMG_0001" / "IMG_0001.jpg").exists()
+
+
+def test_resume_skips_done_media_and_counts_it(photo_setup):
+    run, photo, out = photo_setup
+    run(FakeYolo())
+    yolo = FakeYolo()
+    summary = run(yolo)
+    assert yolo.calls == 0
+    assert (summary["total"], summary["success"], summary["processed"]) == (1, 1, 0)

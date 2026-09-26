@@ -59,6 +59,13 @@ WizardStyle=modern
 [Languages]
 Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 
+[InstallDelete]
+; Mise a jour par-dessus une version precedente : on vide l'ancien build avant
+; de copier le nouveau, sinon les fichiers retires d'une version a l'autre (DLL,
+; modules Python) restent et peuvent entrer en conflit. Les donnees de
+; l'utilisateur sont ailleurs (~\.rallye_classifier), elles ne sont pas touchees.
+Type: filesandordirs; Name: "{app}\_internal"
+
 [Files]
 ; Recopie tout le contenu du build PyInstaller (exe + dossier _internal + modeles).
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs

@@ -448,12 +448,28 @@ class ClassifyPage(ctk.CTkFrame):
         self.model_menu.set(values[0])
 
     def _pick_startlist(self):
-        f = filedialog.askopenfilename(filetypes=[("CSV/Texte", "*.csv *.txt"), ("Tous", "*.*")])
-        if f:
-            dest = CACHE_DIR / "startlist.csv"
-            shutil.copy(f, dest)
-            self.startlist_path = str(dest)
-            self.startlist_label.configure(text=Path(f).name, text_color="#3a3")
+        f = filedialog.askopenfilename(
+            filetypes=[("Liste des engagés", "*.csv *.txt *.pdf"), ("Tous", "*.*")])
+        if not f:
+            return
+        src = Path(f)
+        dest = CACHE_DIR / "startlist.csv"
+        if src.suffix.lower() == ".pdf":
+            from startlist_parser import extract_pdf
+            try:
+                rows = extract_pdf(src)
+            except Exception as exc:
+                log.exception("Lecture du PDF %s impossible", src)
+                messagebox.showerror("Liste des engagés", f"PDF illisible : {exc}")
+                return
+            if not rows:
+                messagebox.showwarning("Liste des engagés", "Aucun numéro trouvé dans ce PDF.")
+                return
+            dest.write_text("\n".join(r["numero"] for r in rows) + "\n", encoding="utf-8")
+        else:
+            shutil.copy(src, dest)
+        self.startlist_path = str(dest)
+        self.startlist_label.configure(text=src.name, text_color="#3a3")
 
     def _clear_startlist(self):
         self.startlist_path = ""
@@ -673,7 +689,9 @@ class ClassifyPage(ctk.CTkFrame):
             self.status.configure(text=f"✅ Traitement terminé en {duree}")
             self._log(f"Temps de traitement : {duree}")
             # Auto-calibration : on memorise le temps reel/video pour cette config.
-            tot = int(s.get("total", 0))
+            # Seuls les medias reellement analyses : ceux sautes a la reprise
+            # prennent ~0 s et fausseraient la moyenne.
+            tot = int(s.get("processed", 0))
             if self._run_sig and tot > 0:
                 stats = load_timing_stats()
                 st = stats.get(self._run_sig, {"avg": 0.0, "n": 0})
@@ -740,7 +758,7 @@ class ClassifyPage(ctk.CTkFrame):
             else:
                 subprocess.run(["xdg-open", str(folder)])
         except Exception:
-            pass
+            log.exception("Ouverture du dossier %s impossible", folder)
 
 
 # ════════════════════════════════════════════════════════════════════════════

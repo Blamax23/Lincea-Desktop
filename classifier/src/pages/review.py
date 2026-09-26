@@ -7,12 +7,15 @@ import shutil
 import sys
 import subprocess
 from pathlib import Path
-from tkinter import filedialog, messagebox, Label
+from tkinter import filedialog, messagebox, Label, TclError
 
 import customtkinter as ctk
 
+from log_setup import get_logger
 from theme import F_TITLE, F_SECTION
 from rallye_common import VIDEO_EXTENSIONS, dedupe_dest_path
+
+log = get_logger("review")
 
 
 def _sidecar_pattern(clip_stem: str):
@@ -74,6 +77,8 @@ class ReviewPage(ctk.CTkFrame):
         self.folder_label.grid(row=0, column=1, sticky="w", padx=6)
         ctk.CTkButton(bar, text="Depuis le dernier tri", width=150,
                       command=self._load_from_classify).grid(row=0, column=2, padx=6)
+        ctk.CTkButton(bar, text="Exporter le récap CSV", width=160,
+                      command=self._export_recap).grid(row=0, column=3, padx=6)
         ctk.CTkButton(bar, text="↻", width=40, command=self._refresh).grid(row=0, column=4, padx=(6, 10))
 
         # Zone principale : 3 colonnes (numéros | clips | aperçu+actions)
@@ -174,7 +179,7 @@ class ReviewPage(ctk.CTkFrame):
             else:
                 subprocess.run(["xdg-open", os.path.dirname(path)], check=False)
         except Exception:
-            pass
+            log.exception("Ouverture du dossier du recap %s impossible", path)
 
     def _load_from_classify(self):
         if self.classify_page is None:
@@ -385,8 +390,8 @@ class ReviewPage(ctk.CTkFrame):
         for btn, c in getattr(self, "_clip_btns", []):
             try:
                 btn.configure(fg_color=("#bcd3ff", "#244a73") if c == clip else ("gray90", "gray17"))
-            except Exception:
-                pass
+            except TclError:
+                pass  # bouton detruit entre-temps (liste reconstruite)
         self.clip_name.configure(text=clip.name)
         # Aperçu = le CROP via tkinter.Label + ImageTk (référence forte gardée).
         # La sélection ne doit JAMAIS casser à cause de l'aperçu -> tout est protégé.
@@ -575,17 +580,6 @@ class ReviewPage(ctk.CTkFrame):
             return
         self.status.configure(text="Clip supprimé.")
         self._rescan_keep_selection()
-
-    def _publish(self):
-        # Lot 1.3 : branchera l'upload R2 + écriture Supabase une fois le cloud configuré.
-        if not self.output_dir or not self.output_dir.exists():
-            self.status.configure(text="Charge d'abord un dossier de sortie.")
-            return
-        n_clips = sum(len(self._clips_in(d)) for d in self.output_dir.iterdir()
-                      if d.is_dir() and not d.name.startswith("_"))
-        self.status.configure(
-            text=f"Publication à venir (Lot 1.3). {n_clips} clips prêts dans les numéros propres. "
-                 "Vide d'abord _A_VERIFIER et _SANS_RESULTAT.")
 
 
 # ════════════════════════════════════════════════════════════════════════════

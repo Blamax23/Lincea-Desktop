@@ -33,7 +33,7 @@ def _select_device():
         if mps is not None and mps.is_available():
             return "mps", False  # Apple Silicon
     except Exception:
-        pass
+        log.warning("Detection du GPU impossible - repli sur CPU", exc_info=True)
     return "cpu", False
 
 
@@ -239,8 +239,8 @@ def _rec_field(r, keys):
                     return r[k]
             else:
                 return r[k]
-        except Exception:
-            pass
+        except (KeyError, IndexError, TypeError):
+            pass  # champ absent sous ce nom : on essaie le suivant
         v = getattr(r, k, None)
         if v is not None:
             return v
@@ -663,6 +663,7 @@ def write_recap_csv(output_dir, done_map) -> Optional[str]:
                     ])
         return str(recap)
     except Exception:
+        log.exception("Echec ecriture du recap %s", recap)
         return None
 
 
@@ -730,6 +731,7 @@ def export_recap_from_folder(output_dir) -> Optional[str]:
             w.writerows(rows)
         return str(recap)
     except Exception:
+        log.exception("Echec export du recap %s", recap)
         return None
 
 
@@ -872,7 +874,375 @@ def _merge_distant_same_number(detected_passages,
     return result
 
 
-# ── Pipeline principal ─────────────────────────────────────────────────────────
+# ── Socle commun aux pipelines vidéo et photo ─────────────────────────────────
+class _Run:
+    """Etat d'un traitement : evenements vers l'UI, reprise (_PROGRESS.json),
+    compteurs du resume et recap final. Commun aux modes video et photo."""
+
+    def __init__(self, input_dir, output_dir, model_path, resume, on_event, label):
+        self.input_path = Path(input_dir)
+        self.output_path = Path(output_dir)
+        self.model_file = Path(model_path)
+        self.label = label  # "vidéo" / "photo", pour les messages
+        if not self.input_path.exists():
+            raise FileNotFoundError(f"Dossier {label}s introuvable: {self.input_path}")
+        if not self.model_file.exists():
+            raise FileNotFoundError(f"Modele YOLO introuvable: {self.model_file}")
+        self.output_path.mkdir(parents=True, exist_ok=True)
+        self.no_result_dir = self.output_path / NO_RESULT_FOLDER
+        self.no_result_dir.mkdir(parents=True, exist_ok=True)
+        self.resume = resume
+        # Memoire des medias deja traites (survit a un arret/crash). Meme fichier
+        # pour photos et videos : un dossier de sortie peut melanger les deux.
+        self.done_map = load_progress(self.output_path) if resume else {}
+        self.on_event = on_event
+        self.started = perf_counter()
+        self.summary = {
+            "total": 0, "success": 0, "no_ocr": 0, "errors": 0, "passages_total": 0,
+            # Medias reellement analyses (hors reprise) : base de l'estimation de temps.
+            "processed": 0,
+            "stopped": False, "elapsed_seconds": 0.0,
+        }
+
+    def emit(self, event_type: str, **payload) -> None:
+        if self.on_event is not None:
+            self.on_event({"type": event_type, **payload})
+
+    def load_models(self, cfg, ocr_choice, recognition_only, startlist_path,
+                    startlist_strict, yolo_imgsz):
+        """Charge YOLO + OCR + liste des engages. Renvoie
+        (model, infer_kwargs, ocr, yolo_imgsz_effectif, startlist)."""
+        model, infer_kwargs, ocr, imgsz_override = _load_yolo_and_ocr(
+            self.model_file, ocr_choice, recognition_only, cfg, self.emit)
+        startlist = load_startlist(startlist_path)
+        if startlist:
+            self.emit("info", message=f"Liste d'engagés: {len(startlist)} numéros "
+                                      f"({'strict' if startlist_strict else 'bonus'})")
+        return model, infer_kwargs, ocr, imgsz_override or yolo_imgsz, startlist
+
+    def list_media(self, extensions) -> list:
+        """Scan RECURSIF de l'entree, en excluant le dossier de sortie (sinon,
+        s'il est imbrique dans l'entree, on retraiterait les fichiers produits)."""
+        output_resolved = self.output_path.resolve()
+        input_resolved = self.input_path.resolve()
+        # Sortie = ancetre de l'entree : l'exclusion filtrerait TOUT sans le dire.
+        if output_resolved in input_resolved.parents or output_resolved == input_resolved:
+            self.emit("info", message=(
+                f"⚠️ Le dossier de sortie contient (ou est) le dossier d'entrée -> "
+                f"aucune {self.label} ne peut être trouvée. Choisis un dossier de sortie "
+                f"SÉPARÉ, qui n'est ni parent ni ancêtre du dossier d'entrée."))
+        files = sorted(
+            p for p in self.input_path.rglob("*")
+            if p.is_file()
+            and not p.name.startswith(".")          # exclut ._AppleDouble (macOS) et fichiers caches
+            and p.suffix.lower() in extensions
+            and output_resolved not in p.resolve().parents
+        )
+        self.summary["total"] = len(files)
+        self.emit("scan_done", total_videos=len(files), input_dir=str(self.input_path))
+        if self.resume and self.done_map:
+            self.emit("info", message=f"Reprise : {len(self.done_map)} {self.label}(s) déjà "
+                                      f"traitée(s) seront ignorée(s). (Décoche « Reprendre » "
+                                      f"pour tout refaire.)")
+        return files
+
+    def rel(self, media_file: Path) -> str:
+        return media_file.relative_to(self.input_path).as_posix()
+
+    def base_name(self, media_file: Path) -> str:
+        """Nom unique du media dans la sortie (sous-dossiers d'entree inclus)."""
+        return "_".join(media_file.relative_to(self.input_path).with_suffix("").parts)
+
+    def stop_requested(self, stop_event) -> bool:
+        if stop_event is not None and stop_event.is_set():
+            self.summary["stopped"] = True
+            self.emit("stopped", message="Arret demande par l'utilisateur")
+            return True
+        return False
+
+    def _count(self, status, passages_info):
+        s = self.summary
+        if status == "success":
+            s["success"] += 1
+            s["passages_total"] += sum(1 for p in passages_info if p.get("number"))
+        elif status in ("illegible", "no_ocr"):
+            s["no_ocr"] += 1
+        elif status == "error":
+            s["errors"] += 1
+
+    def skip_if_done(self, index, media_file) -> bool:
+        """Reprise : media deja traite -> compte dans le resume et saute."""
+        prev = self.done_map.get(self.rel(media_file)) if self.resume else None
+        if prev is None:
+            return False
+        status = prev.get("status", "success")
+        passages_info = prev.get("passages") or []
+        self._count(status, passages_info)
+        numbers = ", ".join(p["number"] for p in passages_info if p.get("number")) or None
+        self.emit("video_done", index=index, total=self.summary["total"],
+                  video_name=media_file.name, status=status, number=numbers,
+                  passages=len(passages_info), elapsed="déjà fait", skipped=True)
+        return True
+
+    def error(self, index, media_file, message):
+        self.summary["errors"] += 1
+        self.emit("video_error", index=index, total=self.summary["total"],
+                  video_name=media_file.name, error=message)
+
+    def complete(self, index, media_file, started, status, passages_info, number, n_passages):
+        """Media traite ENTIEREMENT : compte, notifie l'UI et le memorise pour
+        la reprise (un media interrompu n'arrive jamais ici -> refait ensuite)."""
+        self._count(status, passages_info)
+        self.summary["processed"] += 1
+        elapsed = perf_counter() - started
+        self.emit("video_done", index=index, total=self.summary["total"],
+                  video_name=media_file.name, status=status, number=number,
+                  passages=n_passages, elapsed=format_elapsed(elapsed))
+        self.done_map[self.rel(media_file)] = {
+            "status": status,
+            "passages": passages_info,
+            "elapsed_seconds": round(elapsed, 2),
+        }
+        save_progress(self.output_path, self.done_map)
+
+    def finish(self) -> dict:
+        # Recap CSV (numero -> media/timecode/dossier/clip), meme apres un arret.
+        recap = write_recap_csv(self.output_path, self.done_map)
+        if recap:
+            self.summary["recap_csv"] = recap
+            self.emit("info", message=f"Récap écrit : {RECAP_FILE}")
+        self.summary["elapsed_seconds"] = round(perf_counter() - self.started, 3)
+        self.emit("finished", summary=self.summary,
+                  elapsed=format_elapsed(self.summary["elapsed_seconds"]))
+        return self.summary
+
+
+def _make_cfg(sharpness_min, min_distinct_frames, ocr_min_confidence, top_k_candidates,
+              startlist_strict, early_accept, fast_variants, recognition_only) -> dict:
+    return {
+        "sharpness_min": sharpness_min,
+        "min_distinct_frames": min_distinct_frames,
+        "ocr_min_confidence": ocr_min_confidence,
+        "top_k_candidates": top_k_candidates,
+        "startlist_strict": startlist_strict,
+        # Leviers de vitesse (cases a cocher cote app).
+        "early_accept": early_accept,
+        "fast_variants": fast_variants,
+        "recognition_only": recognition_only,
+        "rec_predictor": None,
+    }
+
+
+def _yolo_candidates(frame, result, yolo_conf, frame_index) -> list:
+    """Crops candidats (numeros detectes par YOLO) d'une image."""
+    candidates = []
+    for box, conf in zip(result.boxes.xyxy, result.boxes.conf):
+        yc = float(conf)
+        if yc < yolo_conf:
+            continue
+        x1, y1, x2, y2 = map(int, box[:4])
+        crop = frame[y1:y2, x1:x2].copy()
+        if crop.size == 0:
+            continue
+        candidates.append({
+            "frame_index": frame_index, "crop": crop, "yolo_conf": yc,
+            "area": (x2 - x1) * (y2 - y1), "sharpness": laplacian_sharpness(crop),
+            "bbox": [x1, y1, x2, y2],
+        })
+    return candidates
+
+
+def _passage_record(p, folder, clip) -> dict:
+    return {
+        "number": p.get("detected_number"),
+        "reliable": bool(p.get("reliable")),
+        "timecode": p.get("timecode"),
+        "start_sec": round(p.get("start_sec", 0.0), 2),
+        "end_sec": round(p.get("end_sec", 0.0), 2),
+        "folder": folder,
+        "clip": clip,
+    }
+
+
+# ── Pipeline VIDÉO ─────────────────────────────────────────────────────────────
+def _analyze_video(run, video_file, base_name, det, sampling, stop_event, debug):
+    """Parcourt la video, regroupe les detections en passages (une voiture qui
+    passe) et decide le numero de chacun.
+
+    Renvoie (passages, duree_s), ou None si la video ne s'ouvre pas. Sur un
+    arret demande en cours de route, marque run.summary["stopped"] et ne decide
+    AUCUN passage : classer sur une analyse partielle rangerait une video
+    multi-voitures sous le 1er numero vu."""
+    cap = cv2.VideoCapture(str(video_file))
+    if not cap.isOpened():
+        return None
+
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    if not fps or fps <= 0:
+        fps = 25.0
+    skip_with = max(1, sampling["frame_step"])
+    # Mode adaptatif : cadence d'analyse constante (frames/s) quel que soit le
+    # fps source -> comportement homogene 25/30/50 fps.
+    if sampling["target_fps"] > 0:
+        skip_with = max(1, round(fps / sampling["target_fps"]))
+    skip_no = max(skip_with, 8)  # sans detection, on avance plus vite
+    gap_frames = max(1, int(sampling["gap_seconds"] * fps))
+    tmp_path = _make_ocr_tmp_path()
+
+    debug_dir = video_debug = None
+    if debug:
+        debug_dir = run.output_path / "_DEBUG" / base_name
+        debug_dir.mkdir(parents=True, exist_ok=True)
+        video_debug = {"video": video_file.name, "fps": round(fps, 2), "passages": []}
+
+    def write_debug():
+        with open(debug_dir / "analyse.json", "w", encoding="utf-8") as f:
+            json.dump(video_debug, f, ensure_ascii=False, indent=2, default=str)
+
+    passages = []
+    current = []
+    state = {"last_det": None, "idx": 0}
+
+    def close_passage():
+        if not current:
+            return
+        if len({c["frame_index"] for c in current}) >= sampling["min_passage_frames"]:
+            state["idx"] += 1
+            summ = _process_passage(list(current), state["idx"], fps, base_name, run.output_path,
+                                    det["ocr"], det["startlist"], det["cfg"], tmp_path,
+                                    debug=debug)
+            if summ is not None:
+                passages.append(summ)
+                if debug and "debug" in summ:
+                    video_debug["passages"].append(summ["debug"])
+                    write_debug()  # incremental : survit a un arret en cours de route
+                if summ.get("detected_number") or summ.get("illegible"):
+                    run.emit("passage_done", video_name=video_file.name,
+                             passage_index=summ["passage_index"],
+                             number=summ.get("detected_number") or "illisible",
+                             timecode=summ["timecode"], reliable=summ.get("reliable", False))
+        current.clear()
+
+    frame_index = 0
+    skip = skip_with
+    try:
+        while True:
+            if stop_event is not None and stop_event.is_set():
+                run.summary["stopped"] = True
+                break
+            ret, frame = cap.read()
+            if not ret:
+                break
+            frame_index += 1
+            if frame_index % skip != 0:
+                continue
+
+            result = det["model"](frame, verbose=False, imgsz=det["imgsz"], conf=det["conf"],
+                                  **det["infer_kwargs"])[0]
+            if len(result.boxes.xyxy) == 0:
+                skip = skip_no
+                if (sampling["multi_passage"] and current and state["last_det"] is not None
+                        and (frame_index - state["last_det"]) > gap_frames):
+                    close_passage()
+                continue
+
+            skip = skip_with
+            candidates = _yolo_candidates(frame, result, det["conf"], frame_index)
+            if debug:
+                # Mode diagnostic : la frame entiere (reference) + CHAQUE crop YOLO.
+                cv2.imwrite(str(debug_dir / f"f{frame_index:05d}_FULL.jpg"), frame)
+                for cand in candidates:
+                    x1, y1 = cand["bbox"][:2]
+                    cand["debug_id"] = f"f{frame_index:05d}_x{x1}y{y1}"
+                    cand["debug_file"] = f"{cand['debug_id']}_yolo{cand['yolo_conf']:.2f}.jpg"
+                    cv2.imwrite(str(debug_dir / cand["debug_file"]), cand["crop"])
+            current.extend(candidates)
+            state["last_det"] = frame_index
+
+            if not sampling["multi_passage"] and len(current) > 400:
+                current[:] = sorted(current, key=lambda c: (c["yolo_conf"], c["area"]),
+                                    reverse=True)[:400]
+        if not run.summary["stopped"]:
+            close_passage()
+    finally:
+        cap.release()
+        if tmp_path.exists():
+            tmp_path.unlink()
+
+    if debug and not run.summary["stopped"]:
+        write_debug()
+        run.emit("info", message=f"[debug] crops + analyse.json écrits dans {debug_dir}")
+    return passages, frame_index / fps
+
+
+def _store_video(run, video_file, base_name, passages, duration, out):
+    """Range la video analysee : crops + frame complete par passage, puis la
+    video (entiere ou decoupee en clips). Renvoie
+    (statut, passages_memorises, numero_affiche, nb_passages)."""
+    # Un meme vehicule peut etre scinde en morceaux (breve perte de detection),
+    # dont certains illisibles ("50"->illisible->"103") : voir _merge_passages().
+    fused = _merge_passages(passages, out["gap_seconds"])
+    detected = [p for p in fused if p.get("detected_number")]
+    illegible = [p for p in fused if p.get("illegible")]
+    # Occlusions plus longues que la fenetre standard, bornees dans le temps.
+    if len(detected) > 1:
+        detected = _merge_distant_same_number(detected)
+
+    for p in detected:
+        number = p["detected_number"]
+        folder = run.output_path / (number if p.get("reliable") else os.path.join(DOUBT_FOLDER, number))
+        folder.mkdir(parents=True, exist_ok=True)
+        if p.get("crop_img") is not None:
+            cv2.imwrite(str(folder / f"{p['file_stem']}.jpg"), p["crop_img"])
+        # Frame ENTIERE (pour la review IA : evite les mauvais crops).
+        save_full_frame(video_file, p.get("best_frame_index"), folder / f"{p['file_stem']}_full.jpg")
+        p["folder_path"] = str(folder)
+
+    if detected:
+        if out["video_output"]:
+            if len(detected) == 1:
+                p = detected[0]
+                p["video_output"] = str(_transfer(
+                    video_file, Path(p["folder_path"]) / video_file.name, out["move"]))
+            else:
+                for p in detected:
+                    start = max(0.0, p["start_sec"] - out["margin"])
+                    end = p["end_sec"] + out["margin"]
+                    if duration:
+                        end = min(end, duration)
+                    clip_path = os.path.join(p["folder_path"], f"{p['file_stem']}{video_file.suffix}")
+                    if out["has_ffmpeg"] and extract_clip(str(video_file), start, max(0.1, end - start), clip_path):
+                        p["video_output"] = clip_path
+                    else:
+                        p["video_output"] = str(_transfer(
+                            video_file, Path(p["folder_path"]) / video_file.name, move=False))
+                if out["move"]:
+                    # Chaque passage a son propre clip : supprimer l'original
+                    # effacerait les images hors passages -> on le conserve.
+                    run.emit("info", message=f"{video_file.name} : {len(detected)} passages découpés "
+                                             f"en clips, original conservé dans l'entrée.")
+        records = [_passage_record(p, p["folder_path"], p.get("video_output")) for p in detected]
+        numbers = ", ".join(p["detected_number"] for p in detected)
+        return "success", records, numbers, len(detected)
+
+    if illegible:
+        # Voiture vue, numero illisible : crops + video dans un dossier au nom
+        # de la video (_A_VERIFIER/_ILLISIBLE/<nom_video>/).
+        illeg_dir = run.output_path / DOUBT_FOLDER / "_ILLISIBLE" / base_name
+        illeg_dir.mkdir(parents=True, exist_ok=True)
+        for p in illegible:
+            if p.get("crop_img") is not None:
+                cv2.imwrite(str(illeg_dir / f"{p['file_stem']}.jpg"), p["crop_img"])
+            save_full_frame(video_file, p.get("best_frame_index"),
+                            illeg_dir / f"{p['file_stem']}_full.jpg")
+        _transfer(video_file, illeg_dir / video_file.name, out["move"])
+        records = [_passage_record(p, str(illeg_dir), None) for p in illegible]
+        return "illegible", records, "illisible", len(illegible)
+
+    _transfer(video_file, run.no_result_dir / video_file.name, out["move"])
+    return "no_ocr", [], None, 0
+
+
 def run_basic_pipeline(
     input_dir: str,
     output_dir: str,
@@ -882,7 +1252,6 @@ def run_basic_pipeline(
     resume: bool = True,
     yolo_conf: float = 0.20,
     yolo_imgsz: int = 512,
-    copy_video_on_success: bool = True,
     sharpness_min: float = 15.0,
     min_distinct_frames: int = 2,
     ocr_min_confidence: float = 0.20,
@@ -903,385 +1272,54 @@ def run_basic_pipeline(
     on_event: Optional[Callable[[dict], None]] = None,
     stop_event: Optional[Event] = None,
 ) -> dict:
-    input_path = Path(input_dir)
-    output_path = Path(output_dir)
-    model_file = Path(model_path)
-
-    if not input_path.exists():
-        raise FileNotFoundError(f"Dossier videos introuvable: {input_path}")
-    if not model_file.exists():
-        raise FileNotFoundError(f"Modele YOLO introuvable: {model_file}")
-    output_path.mkdir(parents=True, exist_ok=True)
-
-    # Reprise : memoire des videos deja traitees (survit a un arret/crash).
-    done_map = load_progress(output_path) if resume else {}
-
-    def record_video(rel_key, status, passages_info, elapsed_s):
-        done_map[rel_key] = {
-            "status": status,
-            "passages": passages_info,
-            "elapsed_seconds": round(elapsed_s, 2),
-        }
-        save_progress(output_path, done_map)
-
-    cfg = {
-        "sharpness_min": sharpness_min,
-        "min_distinct_frames": min_distinct_frames,
-        "ocr_min_confidence": ocr_min_confidence,
-        "top_k_candidates": top_k_candidates,
-        "startlist_strict": startlist_strict,
-        # Leviers de vitesse (cases a cocher cote app).
-        "early_accept": early_accept,
-        "fast_variants": fast_variants,
-        "recognition_only": recognition_only,
-        "rec_predictor": None,
-    }
-
-    def emit(event_type: str, **payload) -> None:
-        if on_event is not None:
-            on_event({"type": event_type, **payload})
+    run = _Run(input_dir, output_dir, model_path, resume, on_event, "vidéo")
+    cfg = _make_cfg(sharpness_min, min_distinct_frames, ocr_min_confidence, top_k_candidates,
+                    startlist_strict, early_accept, fast_variants, recognition_only)
+    model, infer_kwargs, ocr, yolo_imgsz, startlist = run.load_models(
+        cfg, ocr_choice, recognition_only, startlist_path, startlist_strict, yolo_imgsz)
+    det = {"model": model, "infer_kwargs": infer_kwargs, "imgsz": yolo_imgsz, "conf": yolo_conf,
+           "ocr": ocr, "startlist": startlist, "cfg": cfg}
 
     has_ffmpeg = ffmpeg_available()
-    script_start = perf_counter()
-
-    model, infer_kwargs, ocr, yolo_imgsz_override = _load_yolo_and_ocr(
-        model_file, ocr_choice, recognition_only, cfg, emit)
-    if yolo_imgsz_override:
-        yolo_imgsz = yolo_imgsz_override
-
-    startlist = load_startlist(startlist_path)
-    if startlist:
-        emit("info", message=f"Liste d'engagés: {len(startlist)} numéros "
-                             f"({'strict' if startlist_strict else 'bonus'})")
     if video_output and not has_ffmpeg:
-        emit("info", message="ffmpeg absent: découpe de clips désactivée (vidéos copiées entières).")
-
-    # Scan RÉCURSIF de toute l'arborescence d'entrée, en excluant le dossier de
-    # sortie (sinon, s'il est imbriqué dans l'entrée, on re-traiterait les clips
-    # déjà produits : numéros, _SANS_RESULTAT, _DEBUG, _A_VERIFIER...).
-    output_resolved = output_path.resolve()
-    input_resolved = input_path.resolve()
-    # Si la sortie est un ANCÊTRE de l'entrée (ex: sortie choisie par erreur au-dessus
-    # de l'entrée), l'exclusion ci-dessous filtrerait TOUTES les vidéos sans le dire.
-    # On avertit clairement plutôt que de finir silencieusement à 0 vidéo trouvée.
-    if output_resolved in input_resolved.parents or output_resolved == input_resolved:
-        emit("info", message=(
-            "⚠️ Le dossier de sortie contient (ou est) le dossier d'entrée -> "
-            "aucune vidéo ne peut être trouvée. Choisis un dossier de sortie "
-            "SÉPARÉ, qui n'est ni parent ni ancêtre du dossier d'entrée."))
-    video_files = sorted(
-        p for p in input_path.rglob("*")
-        if p.is_file()
-        and not p.name.startswith(".")          # exclut ._AppleDouble (macOS) et fichiers caches
-        and p.suffix.lower() in VIDEO_EXTENSIONS
-        and output_resolved not in p.resolve().parents
-    )
-    emit("scan_done", total_videos=len(video_files), input_dir=str(input_path))
-
-    summary = {
-        "total": len(video_files), "success": 0, "no_ocr": 0, "errors": 0,
-        "passages_total": 0, "stopped": False, "elapsed_seconds": 0.0,
-    }
-    no_result_dir = output_path / NO_RESULT_FOLDER
-    no_result_dir.mkdir(parents=True, exist_ok=True)
-
-    skip_with = max(1, frame_step)
-    skip_no = max(skip_with, 8)
-    adaptive_fps = bool(target_analyze_fps and target_analyze_fps > 0)
-    if adaptive_fps:
-        emit("info", message=f"Échantillonnage adaptatif : ~{target_analyze_fps:g} frames "
-                             f"analysées/seconde (frame_step calculé selon le fps de chaque vidéo)")
+        run.emit("info", message="ffmpeg absent: découpe de clips désactivée (vidéos copiées entières).")
+    target_fps = target_analyze_fps if target_analyze_fps and target_analyze_fps > 0 else 0.0
+    if target_fps:
+        run.emit("info", message=f"Échantillonnage adaptatif : ~{target_fps:g} frames "
+                                 f"analysées/seconde (frame_step calculé selon le fps de chaque vidéo)")
     else:
-        emit("info", message=f"Échantillonnage fixe : 1 frame sur {skip_with}")
+        run.emit("info", message=f"Échantillonnage fixe : 1 frame sur {max(1, frame_step)}")
+    sampling = {"frame_step": frame_step, "target_fps": target_fps,
+                "multi_passage": multi_passage, "gap_seconds": passage_gap_seconds,
+                "min_passage_frames": min_passage_distinct_frames}
+    out = {"video_output": video_output, "move": move_video, "margin": video_margin_seconds,
+           "has_ffmpeg": has_ffmpeg, "gap_seconds": passage_gap_seconds}
 
-    if resume and done_map:
-        emit("info", message=f"Reprise : {len(done_map)} vidéo(s) déjà traitée(s) "
-                             f"seront ignorée(s). (Décoche « Reprendre » pour tout refaire.)")
-
+    video_files = run.list_media(VIDEO_EXTENSIONS)
     for index, video_file in enumerate(video_files, start=1):
-        if stop_event is not None and stop_event.is_set():
-            summary["stopped"] = True
-            emit("stopped", message="Arret demande par l'utilisateur")
+        if run.stop_requested(stop_event):
             break
-
-        rel = video_file.relative_to(input_path).as_posix()
-        if resume and rel in done_map:
-            prev = done_map[rel]
-            st = prev.get("status", "success")
-            prev_pass = prev.get("passages") or []
-            if st == "success":
-                summary["success"] += 1
-                summary["passages_total"] += len([p for p in prev_pass if p.get("number")])
-            elif st in ("illegible", "no_ocr"):
-                summary["no_ocr"] += 1
-            elif st == "error":
-                summary["errors"] += 1
-            nums = ", ".join(p["number"] for p in prev_pass if p.get("number")) or None
-            emit("video_done", index=index, total=len(video_files), video_name=video_file.name,
-                 status=st, number=nums, passages=len(prev_pass),
-                 elapsed="déjà fait", skipped=True)
+        if run.skip_if_done(index, video_file):
             continue
 
-        video_start = perf_counter()
-        emit("video_start", index=index, total=len(video_files), video_name=video_file.name)
-
-        cap = cv2.VideoCapture(str(video_file))
-        if not cap.isOpened():
-            summary["errors"] += 1
-            emit("video_error", index=index, total=len(video_files),
-                 video_name=video_file.name, error="Impossible d'ouvrir la video")
+        started = perf_counter()
+        run.emit("video_start", index=index, total=len(video_files), video_name=video_file.name)
+        base_name = run.base_name(video_file)
+        analysis = _analyze_video(run, video_file, base_name, det, sampling, stop_event, debug)
+        if run.summary["stopped"]:
+            # Rien d'ecrit ni de memorise : la video sera refaite a la reprise.
+            run.emit("stopped", message="Arret demande par l'utilisateur")
+            break
+        if analysis is None:
+            run.error(index, video_file, "Impossible d'ouvrir la video")
             continue
 
-        fps = cap.get(cv2.CAP_PROP_FPS)
-        if not fps or fps <= 0:
-            fps = 25.0
-        # Mode adaptatif : on vise une cadence d'analyse constante (frames/s)
-        # quel que soit le fps source -> comportement homogène 25/30/50 fps.
-        if adaptive_fps:
-            skip_with = max(1, round(fps / target_analyze_fps))
-            skip_no = max(skip_with, 8)
-        gap_frames = max(1, int(passage_gap_seconds * fps))
-        base_name = "_".join(video_file.relative_to(input_path).with_suffix("").parts)
-        tmp_path = _make_ocr_tmp_path()
+        passages, duration = analysis
+        status, records, number, n_passages = _store_video(
+            run, video_file, base_name, passages, duration, out)
+        run.complete(index, video_file, started, status, records, number, n_passages)
 
-        debug_dir = None
-        video_debug = None
-        if debug:
-            debug_dir = output_path / "_DEBUG" / base_name
-            debug_dir.mkdir(parents=True, exist_ok=True)
-            video_debug = {"video": video_file.name, "fps": round(fps, 2), "passages": []}
-
-        passages = []
-        passage_state = {"current": [], "last_det": None, "idx": 0}
-
-        def close_passage():
-            cur = passage_state["current"]
-            if not cur:
-                return
-            distinct = len({c["frame_index"] for c in cur})
-            if distinct >= min_passage_distinct_frames:
-                passage_state["idx"] += 1
-                summ = _process_passage(cur, passage_state["idx"], fps, base_name,
-                                        output_path, ocr, startlist, cfg, tmp_path, debug=debug)
-                if summ is not None:
-                    passages.append(summ)
-                    if debug and video_debug is not None and "debug" in summ:
-                        video_debug["passages"].append(summ["debug"])
-                        # Ecriture incrementale : le JSON survit a un arret en cours de route.
-                        if debug_dir is not None:
-                            with open(debug_dir / "analyse.json", "w", encoding="utf-8") as f:
-                                json.dump(video_debug, f, ensure_ascii=False, indent=2, default=str)
-                    if summ.get("detected_number"):
-                        emit("passage_done", video_name=video_file.name,
-                             passage_index=summ["passage_index"], number=summ["detected_number"],
-                             timecode=summ["timecode"], reliable=summ.get("reliable", False))
-                    elif summ.get("illegible"):
-                        emit("passage_done", video_name=video_file.name,
-                             passage_index=summ["passage_index"], number="illisible",
-                             timecode=summ["timecode"], reliable=False)
-            passage_state["current"] = []
-
-        frame_index = 0
-        skip = skip_with
-        try:
-            while True:
-                if stop_event is not None and stop_event.is_set():
-                    summary["stopped"] = True
-                    break
-                ret, frame = cap.read()
-                if not ret:
-                    break
-                frame_index += 1
-                if frame_index % skip != 0:
-                    continue
-
-                results = model(frame, verbose=False, imgsz=yolo_imgsz, conf=yolo_conf,
-                                **infer_kwargs)
-                boxes = results[0].boxes.xyxy
-                confs = results[0].boxes.conf
-
-                if len(boxes) == 0:
-                    skip = skip_no
-                    if (multi_passage and passage_state["current"]
-                            and passage_state["last_det"] is not None
-                            and (frame_index - passage_state["last_det"]) > gap_frames):
-                        close_passage()
-                    continue
-
-                skip = skip_with
-                # Mode diagnostic : on sauvegarde la frame de base entiere UNE fois,
-                # avec le numero de frame dans le nom (sert de reference aux crops).
-                if debug and debug_dir is not None:
-                    cv2.imwrite(str(debug_dir / f"f{frame_index:05d}_FULL.jpg"), frame)
-                for box, conf in zip(boxes, confs):
-                    yc = float(conf)
-                    if yc < yolo_conf:
-                        continue
-                    x1, y1, x2, y2 = map(int, box[:4])
-                    crop = frame[y1:y2, x1:x2].copy()
-                    if crop.size == 0:
-                        continue
-                    cand = {
-                        "frame_index": frame_index, "crop": crop,
-                        "yolo_conf": yc, "area": (x2 - x1) * (y2 - y1),
-                        "sharpness": laplacian_sharpness(crop), "bbox": [x1, y1, x2, y2],
-                    }
-                    if debug and debug_dir is not None:
-                        # Sauvegarde de CHAQUE crop sorti par YOLO (mode diagnostic)
-                        cid = f"f{frame_index:05d}_x{x1}y{y1}"
-                        fname = f"{cid}_yolo{yc:.2f}.jpg"
-                        cv2.imwrite(str(debug_dir / fname), crop)
-                        cand["debug_id"] = cid
-                        cand["debug_file"] = fname
-                    passage_state["current"].append(cand)
-                passage_state["last_det"] = frame_index
-
-                if not multi_passage and len(passage_state["current"]) > 400:
-                    passage_state["current"] = sorted(
-                        passage_state["current"],
-                        key=lambda c: (c["yolo_conf"], c["area"]), reverse=True,
-                    )[:400]
-            # Arret en cours de video : on n'ecrit RIEN pour elle (classer sur une
-            # analyse partielle rangerait une video multi-voitures sous le 1er
-            # numero vu). Elle n'est pas memorisee -> refaite entierement a la reprise.
-            if not summary["stopped"]:
-                close_passage()
-        finally:
-            cap.release()
-            if tmp_path.exists():
-                tmp_path.unlink()
-
-        if summary["stopped"]:
-            emit("stopped", message="Arret demande par l'utilisateur")
-            break
-
-        # ── Fusion des passages (lisibles ET illisibles) ───────────────────
-        # Un seul vehicule peut etre scinde en plusieurs morceaux (brieve perte de
-        # detection), dont certains illisibles ("50"->illisible->"103"). Voir
-        # _merge_passages() (extraite, testee dans test_passage_merge.py).
-        fused = _merge_passages(passages, passage_gap_seconds)
-
-        detected = [p for p in fused if p.get("detected_number")]
-        illegible = [p for p in fused if p.get("illegible")]
-
-        # Fusion par MEME numero, bornee dans le temps (voir _merge_distant_same_number) :
-        # rattrape les occlusions plus longues que la fenetre de _merge_passages,
-        # sans fusionner deux VRAIS passages distincts du meme numero.
-        if len(detected) > 1:
-            detected = _merge_distant_same_number(detected)
-
-        # ── Ecriture des images : CROP uniquement (plus de _full) ──────────
-        for p in detected:
-            result = p["detected_number"]
-            folder = output_path / (result if p.get("reliable") else os.path.join(DOUBT_FOLDER, result))
-            folder.mkdir(parents=True, exist_ok=True)
-            if p.get("crop_img") is not None:
-                cv2.imwrite(str(folder / f"{p['file_stem']}.jpg"), p["crop_img"])
-            # Frame ENTIÈRE (pour la review IA : évite les mauvais crops).
-            save_full_frame(video_file, p.get("best_frame_index"),
-                            folder / f"{p['file_stem']}_full.jpg")
-            p["folder_path"] = str(folder)
-
-        illeg_dir = None
-        if illegible:
-            # Crops illisibles regroupes dans un dossier au nom de la video (comme debug).
-            illeg_dir = output_path / DOUBT_FOLDER / "_ILLISIBLE" / base_name
-            illeg_dir.mkdir(parents=True, exist_ok=True)
-            for p in illegible:
-                if p.get("crop_img") is not None:
-                    cv2.imwrite(str(illeg_dir / f"{p['file_stem']}.jpg"), p["crop_img"])
-                save_full_frame(video_file, p.get("best_frame_index"),
-                                illeg_dir / f"{p['file_stem']}_full.jpg")
-                p["folder_path"] = str(illeg_dir)
-
-        summary["passages_total"] += len(detected)
-
-        # ── Sortie vidéo ──
-        if detected and video_output:
-            total_duration = frame_index / fps if fps else 0.0
-            ext = video_file.suffix
-            if len(detected) == 1:
-                p = detected[0]
-                p["video_output"] = str(_transfer(
-                    video_file, Path(p["folder_path"]) / video_file.name, move_video))
-            else:
-                for p in detected:
-                    start = max(0.0, p["start_sec"] - video_margin_seconds)
-                    end = p["end_sec"] + video_margin_seconds
-                    if total_duration:
-                        end = min(end, total_duration)
-                    duration = max(0.1, end - start)
-                    clip_path = os.path.join(p["folder_path"], f"{p['file_stem']}{ext}")
-                    if has_ffmpeg and extract_clip(str(video_file), start, duration, clip_path):
-                        p["video_output"] = clip_path
-                    else:
-                        p["video_output"] = str(_transfer(
-                            video_file, Path(p["folder_path"]) / video_file.name, move=False))
-                if move_video:
-                    # Chaque passage a son propre clip : supprimer l'original
-                    # effacerait les images hors passages -> on le conserve.
-                    emit("info", message=f"{video_file.name} : {len(detected)} passages découpés "
-                                         f"en clips, original conservé dans l'entrée.")
-
-        rec_status = None
-        rec_passages = None
-        if detected:
-            summary["success"] += 1
-            numbers = ", ".join(p["detected_number"] for p in detected)
-            emit("video_done", index=index, total=len(video_files), video_name=video_file.name,
-                 status="success", number=numbers, passages=len(detected),
-                 elapsed=format_elapsed(perf_counter() - video_start))
-            rec_status = "success"
-            rec_passages = [{
-                "number": p["detected_number"],
-                "reliable": bool(p.get("reliable")),
-                "timecode": p.get("timecode"),
-                "start_sec": round(p.get("start_sec", 0.0), 2),
-                "end_sec": round(p.get("end_sec", 0.0), 2),
-                "folder": p.get("folder_path"),
-                "clip": p.get("video_output"),
-            } for p in detected]
-        elif illegible and illeg_dir is not None:
-            # Numéro illisible : la vidéo va, avec ses crops, dans le dossier
-            # au nom de la vidéo (_A_VERIFIER/_ILLISIBLE/<nom_video>/).
-            _transfer(video_file, illeg_dir / video_file.name, move_video)
-            summary["no_ocr"] += 1
-            emit("video_done", index=index, total=len(video_files), video_name=video_file.name,
-                 status="illegible", number="illisible", passages=len(illegible),
-                 elapsed=format_elapsed(perf_counter() - video_start))
-            rec_status = "illegible"
-            rec_passages = [{
-                "number": None, "reliable": False,
-                "timecode": p.get("timecode"),
-                "start_sec": round(p.get("start_sec", 0.0), 2),
-                "end_sec": round(p.get("end_sec", 0.0), 2),
-                "folder": str(illeg_dir), "clip": None,
-            } for p in illegible]
-        else:
-            _transfer(video_file, no_result_dir / video_file.name, move_video)
-            summary["no_ocr"] += 1
-            emit("video_done", index=index, total=len(video_files), video_name=video_file.name,
-                 status="no_ocr", number=None, passages=0,
-                 elapsed=format_elapsed(perf_counter() - video_start))
-            rec_status = "no_ocr"
-            rec_passages = []
-
-        record_video(rel, rec_status, rec_passages, perf_counter() - video_start)
-
-        if debug and video_debug is not None and debug_dir is not None:
-            with open(debug_dir / "analyse.json", "w", encoding="utf-8") as f:
-                json.dump(video_debug, f, ensure_ascii=False, indent=2, default=str)
-            emit("info", message=f"[debug] crops + analyse.json écrits dans {debug_dir}")
-
-    # Recap CSV (numero -> video/timecode/dossier/clip), meme apres un arret.
-    recap = write_recap_csv(output_path, done_map)
-    if recap:
-        summary["recap_csv"] = recap
-        emit("info", message=f"Récap écrit : {RECAP_FILE}")
-
-    summary["elapsed_seconds"] = round(perf_counter() - script_start, 3)
-    emit("finished", summary=summary, elapsed=format_elapsed(summary["elapsed_seconds"]))
-    return summary
+    return run.finish()
 
 
 # ── Pipeline PHOTOS ─────────────────────────────────────────────────────────────
@@ -1292,6 +1330,44 @@ def run_basic_pipeline(
 # repose sur la confiance de lecture, sauf si le numero figure sur la liste
 # des engages (qui fait alors autorite).
 PHOTO_RELIABLE_MIN_CONF = 0.80
+
+
+def _store_photo(run, photo_file, base_name, candidates, det, move, tmp_path, debug):
+    """Decide le numero de la photo et la range. Renvoie
+    (statut, passages_memorises, numero_affiche, nb_passages)."""
+    if not candidates:
+        _transfer(photo_file, run.no_result_dir / photo_file.name, move)
+        return "no_ocr", [], None, 0
+
+    winner, number_stats, _ocr_log, _ranked = _decide_passage(
+        candidates, det["ocr"], det["startlist"], det["cfg"], tmp_path, debug=debug)
+    if winner is not None and not (is_valid_number(winner["text"]) or winner["in_startlist"]):
+        winner = None
+
+    if winner is None:
+        # YOLO a vu quelque chose mais l'OCR est illisible. Un sous-dossier par
+        # photo (comme en video) : gather_crops() de review_ai attend une
+        # STRUCTURE EN SOUS-DOSSIERS sous _ILLISIBLE.
+        best = max(candidates, key=lambda c: c["sharpness"] * c["yolo_conf"])
+        illeg_dir = run.output_path / DOUBT_FOLDER / "_ILLISIBLE" / base_name
+        illeg_dir.mkdir(parents=True, exist_ok=True)
+        cv2.imwrite(str(illeg_dir / f"{base_name}_crop.jpg"), best["crop"])
+        _transfer(photo_file, illeg_dir / photo_file.name, move)
+        return "illegible", [{"number": None, "reliable": False, "timecode": None,
+                              "folder": str(illeg_dir), "clip": None}], "illisible", 1
+
+    number = winner["text"]
+    stat = number_stats[number]
+    # Pas de vote multi-frames sur une photo unique : fiabilite = confiance de
+    # lecture, ou presence sur la liste des engages (qui fait autorite).
+    reliable = winner["in_startlist"] or winner["avg_conf"] >= PHOTO_RELIABLE_MIN_CONF
+    folder = run.output_path / (number if reliable else os.path.join(DOUBT_FOLDER, number))
+    folder.mkdir(parents=True, exist_ok=True)
+    if stat.get("crop") is not None:
+        cv2.imwrite(str(folder / f"{base_name}_crop.jpg"), stat["crop"])
+    dest = _transfer(photo_file, folder / photo_file.name, move)
+    return "success", [{"number": number, "reliable": reliable, "timecode": None,
+                        "folder": str(folder), "clip": str(dest)}], number, 1
 
 
 def run_photo_pipeline(
@@ -1315,212 +1391,44 @@ def run_photo_pipeline(
     on_event: Optional[Callable[[dict], None]] = None,
     stop_event: Optional[Event] = None,
 ) -> dict:
-    input_path = Path(input_dir)
-    output_path = Path(output_dir)
-    model_file = Path(model_path)
+    run = _Run(input_dir, output_dir, model_path, resume, on_event, "photo")
+    # min_distinct_frames sans effet en photo (voir PHOTO_RELIABLE_MIN_CONF).
+    cfg = _make_cfg(sharpness_min, 1, ocr_min_confidence, top_k_candidates,
+                    startlist_strict, early_accept, fast_variants, recognition_only)
+    model, infer_kwargs, ocr, yolo_imgsz, startlist = run.load_models(
+        cfg, ocr_choice, recognition_only, startlist_path, startlist_strict, yolo_imgsz)
+    det = {"ocr": ocr, "startlist": startlist, "cfg": cfg}
 
-    if not input_path.exists():
-        raise FileNotFoundError(f"Dossier photos introuvable: {input_path}")
-    if not model_file.exists():
-        raise FileNotFoundError(f"Modele YOLO introuvable: {model_file}")
-    output_path.mkdir(parents=True, exist_ok=True)
-
-    # Reprise : memoire des photos deja traitees (survit a un arret/crash).
-    # Meme fichier _PROGRESS.json que le mode video -> un dossier de sortie
-    # peut melanger photos et videos sans se marcher dessus.
-    done_map = load_progress(output_path) if resume else {}
-
-    def record_photo(rel_key, status, passages_info, elapsed_s):
-        done_map[rel_key] = {
-            "status": status,
-            "passages": passages_info,
-            "elapsed_seconds": round(elapsed_s, 2),
-        }
-        save_progress(output_path, done_map)
-
-    cfg = {
-        "sharpness_min": sharpness_min,
-        "min_distinct_frames": 1,  # sans effet ici (voir PHOTO_RELIABLE_MIN_CONF)
-        "ocr_min_confidence": ocr_min_confidence,
-        "top_k_candidates": top_k_candidates,
-        "startlist_strict": startlist_strict,
-        "early_accept": early_accept,
-        "fast_variants": fast_variants,
-        "recognition_only": recognition_only,
-        "rec_predictor": None,
-    }
-
-    def emit(event_type: str, **payload) -> None:
-        if on_event is not None:
-            on_event({"type": event_type, **payload})
-
-    script_start = perf_counter()
-    model, infer_kwargs, ocr, yolo_imgsz_override = _load_yolo_and_ocr(
-        model_file, ocr_choice, recognition_only, cfg, emit)
-    if yolo_imgsz_override:
-        yolo_imgsz = yolo_imgsz_override
-
-    startlist = load_startlist(startlist_path)
-    if startlist:
-        emit("info", message=f"Liste d'engagés: {len(startlist)} numéros "
-                             f"({'strict' if startlist_strict else 'bonus'})")
-
-    output_resolved = output_path.resolve()
-    input_resolved = input_path.resolve()
-    if output_resolved in input_resolved.parents or output_resolved == input_resolved:
-        emit("info", message=(
-            "⚠️ Le dossier de sortie contient (ou est) le dossier d'entrée -> "
-            "aucune photo ne peut être trouvée. Choisis un dossier de sortie "
-            "SÉPARÉ, qui n'est ni parent ni ancêtre du dossier d'entrée."))
-
-    photo_files = sorted(
-        p for p in input_path.rglob("*")
-        if p.is_file()
-        and not p.name.startswith(".")
-        and p.suffix.lower() in PHOTO_EXTENSIONS
-        and output_resolved not in p.resolve().parents
-    )
-    emit("scan_done", total_videos=len(photo_files), input_dir=str(input_path))
-
-    summary = {
-        "total": len(photo_files), "success": 0, "no_ocr": 0, "errors": 0,
-        "passages_total": 0, "stopped": False, "elapsed_seconds": 0.0,
-    }
-    no_result_dir = output_path / NO_RESULT_FOLDER
-    no_result_dir.mkdir(parents=True, exist_ok=True)
+    photo_files = run.list_media(PHOTO_EXTENSIONS)
     tmp_path = _make_ocr_tmp_path()
-
-    if resume and done_map:
-        emit("info", message=f"Reprise : {len(done_map)} photo(s) déjà traitée(s) "
-                             f"seront ignorée(s). (Décoche « Reprendre » pour tout refaire.)")
-
-    for index, photo_file in enumerate(photo_files, start=1):
-        if stop_event is not None and stop_event.is_set():
-            summary["stopped"] = True
-            emit("stopped", message="Arret demande par l'utilisateur")
-            break
-
-        rel = photo_file.relative_to(input_path).as_posix()
-        if resume and rel in done_map:
-            prev = done_map[rel]
-            st = prev.get("status", "success")
-            prev_pass = prev.get("passages") or []
-            if st == "success":
-                summary["success"] += 1
-                summary["passages_total"] += len([p for p in prev_pass if p.get("number")])
-            elif st in ("illegible", "no_ocr"):
-                summary["no_ocr"] += 1
-            elif st == "error":
-                summary["errors"] += 1
-            nums = ", ".join(p["number"] for p in prev_pass if p.get("number")) or None
-            emit("video_done", index=index, total=len(photo_files), video_name=photo_file.name,
-                 status=st, number=nums, passages=len(prev_pass),
-                 elapsed="déjà fait", skipped=True)
-            continue
-
-        photo_start = perf_counter()
-        emit("video_start", index=index, total=len(photo_files), video_name=photo_file.name)
-
-        frame = cv2.imread(str(photo_file))
-        if frame is None:
-            summary["errors"] += 1
-            emit("video_error", index=index, total=len(photo_files),
-                 video_name=photo_file.name, error="Image illisible")
-            continue
-
-        try:
-            results = model(frame, verbose=False, imgsz=yolo_imgsz, conf=yolo_conf, **infer_kwargs)
-        except Exception as exc:
-            summary["errors"] += 1
-            emit("video_error", index=index, total=len(photo_files),
-                 video_name=photo_file.name, error=str(exc))
-            continue
-
-        boxes = results[0].boxes.xyxy
-        confs = results[0].boxes.conf
-        candidates = []
-        for box, conf in zip(boxes, confs):
-            yc = float(conf)
-            if yc < yolo_conf:
+    try:
+        for index, photo_file in enumerate(photo_files, start=1):
+            if run.stop_requested(stop_event):
+                break
+            if run.skip_if_done(index, photo_file):
                 continue
-            x1, y1, x2, y2 = map(int, box[:4])
-            crop = frame[y1:y2, x1:x2].copy()
-            if crop.size == 0:
+
+            started = perf_counter()
+            run.emit("video_start", index=index, total=len(photo_files), video_name=photo_file.name)
+            frame = cv2.imread(str(photo_file))
+            if frame is None:
+                run.error(index, photo_file, "Image illisible")
                 continue
-            candidates.append({
-                "frame_index": 0, "crop": crop, "yolo_conf": yc,
-                "area": (x2 - x1) * (y2 - y1), "sharpness": laplacian_sharpness(crop),
-                "bbox": [x1, y1, x2, y2],
-            })
+            try:
+                result = model(frame, verbose=False, imgsz=yolo_imgsz, conf=yolo_conf,
+                               **infer_kwargs)[0]
+            except Exception as exc:
+                log.exception("YOLO a echoue sur %s", photo_file)
+                run.error(index, photo_file, str(exc))
+                continue
 
-        base_name = "_".join(photo_file.relative_to(input_path).with_suffix("").parts)
-        rec_status, rec_passages = None, None
+            candidates = _yolo_candidates(frame, result, yolo_conf, frame_index=0)
+            status, records, number, n_passages = _store_photo(
+                run, photo_file, run.base_name(photo_file), candidates, det,
+                move_photo, tmp_path, debug)
+            run.complete(index, photo_file, started, status, records, number, n_passages)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
 
-        if not candidates:
-            _transfer(photo_file, no_result_dir / photo_file.name, move_photo)
-            summary["no_ocr"] += 1
-            emit("video_done", index=index, total=len(photo_files), video_name=photo_file.name,
-                 status="no_ocr", number=None, passages=0,
-                 elapsed=format_elapsed(perf_counter() - photo_start))
-            rec_status, rec_passages = "no_ocr", []
-        else:
-            winner, number_stats, ocr_log, ranked = _decide_passage(
-                candidates, ocr, startlist, cfg, tmp_path, debug=debug)
-            if winner is not None and not (is_valid_number(winner["text"]) or winner["in_startlist"]):
-                winner = None
-
-            if winner is None:
-                # YOLO a vu quelque chose mais l'OCR est illisible. Un sous-dossier
-                # par photo (comme en mode video par nom de video) : gather_crops()
-                # de review_ai attend une STRUCTURE EN SOUS-DOSSIERS sous _ILLISIBLE.
-                best = max(candidates, key=lambda c: c["sharpness"] * c["yolo_conf"], default=None)
-                illeg_dir = output_path / DOUBT_FOLDER / "_ILLISIBLE" / base_name
-                illeg_dir.mkdir(parents=True, exist_ok=True)
-                if best is not None:
-                    cv2.imwrite(str(illeg_dir / f"{base_name}_crop.jpg"), best["crop"])
-                _transfer(photo_file, illeg_dir / photo_file.name, move_photo)
-                summary["no_ocr"] += 1
-                emit("video_done", index=index, total=len(photo_files), video_name=photo_file.name,
-                     status="illegible", number="illisible", passages=1,
-                     elapsed=format_elapsed(perf_counter() - photo_start))
-                rec_status = "illegible"
-                rec_passages = [{"number": None, "reliable": False, "timecode": None,
-                                 "folder": str(illeg_dir), "clip": None}]
-            else:
-                stat = number_stats[winner["text"]]
-                result = winner["text"]
-                # Fiabilite : pas de vote multi-frames sur une photo unique -> on se
-                # base sur la confiance de lecture (deja filtree par ocr_min_confidence)
-                # ou sur la liste des engages, qui fait toujours autorite.
-                reliable = winner["in_startlist"] or winner["avg_conf"] >= PHOTO_RELIABLE_MIN_CONF
-                folder = output_path / (result if reliable else os.path.join(DOUBT_FOLDER, result))
-                folder.mkdir(parents=True, exist_ok=True)
-                if stat.get("crop") is not None:
-                    cv2.imwrite(str(folder / f"{base_name}_crop.jpg"), stat["crop"])
-                dest = _transfer(photo_file, folder / photo_file.name, move_photo)
-                summary["success"] += 1
-                summary["passages_total"] += 1
-                emit("video_done", index=index, total=len(photo_files), video_name=photo_file.name,
-                     status="success", number=result, passages=1,
-                     elapsed=format_elapsed(perf_counter() - photo_start))
-                rec_status = "success"
-                rec_passages = [{"number": result, "reliable": reliable, "timecode": None,
-                                 "folder": str(folder), "clip": str(dest)}]
-
-        if rec_status is not None and not summary["stopped"]:
-            record_photo(rel, rec_status, rec_passages, perf_counter() - photo_start)
-
-        if summary["stopped"]:
-            break
-
-    if tmp_path.exists():
-        tmp_path.unlink()
-
-    recap = write_recap_csv(output_path, done_map)
-    if recap:
-        summary["recap_csv"] = recap
-        emit("info", message=f"Récap écrit : {RECAP_FILE}")
-
-    summary["elapsed_seconds"] = round(perf_counter() - script_start, 3)
-    emit("finished", summary=summary, elapsed=format_elapsed(summary["elapsed_seconds"]))
-    return summary
+    return run.finish()

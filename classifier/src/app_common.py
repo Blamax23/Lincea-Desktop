@@ -84,8 +84,8 @@ def detect_machine() -> dict:
     ram_gb = 0
     try:
         ram_gb = round(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / (1024 ** 3))
-    except Exception:
-        pass
+    except (AttributeError, ValueError, OSError):
+        pass  # os.sysconf n'existe pas sous Windows : RAM inconnue (0)
     gpu = "cpu"
     try:
         import torch
@@ -129,7 +129,7 @@ def save_timing_stats(stats: dict) -> None:
     try:
         TIMING_FILE.write_text(json.dumps(stats), encoding="utf-8")
     except Exception:
-        pass
+        log.exception("Echec ecriture %s - estimation de temps non mise a jour", TIMING_FILE)
 
 
 class KeepAwake:
@@ -176,7 +176,7 @@ class KeepAwake:
                 ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)  # ES_CONTINUOUS
                 self._win_active = False
         except Exception:
-            pass
+            log.exception("Echec du retablissement de la mise en veille")
 
 
 def make_thumbnail(path: str, t_sec: float, width: int = 300):

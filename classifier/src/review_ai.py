@@ -34,9 +34,12 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable, Optional
 
+from log_setup import get_logger
 from rallye_common import (VIDEO_EXTENSIONS as VIDEO_EXTS,
                            MEDIA_EXTENSIONS as MEDIA_EXTS,
                            normalize_number, is_valid_number, load_startlist)
+log = get_logger("review_ai")
+
 # Modèle vision, configurable via .env (GEMINI_MODEL). Défaut = flash (accessible
 # sur la clé gratuite AI Studio). "gemini-2.5-pro" est meilleur MAIS souvent
 # inaccessible/quota nul en gratuit -> ne le mets que si ta clé a la facturation.
@@ -102,7 +105,7 @@ def _sample_middle_frame(video_path: Path, out_path: Path) -> bool:
             cv2.imwrite(str(out_path), frame)
             return True
     except Exception:
-        pass
+        log.exception("Echec extraction d'une frame de %s", video_path)
     finally:
         cap.release()
     return False
@@ -386,8 +389,9 @@ def review_output(
             w.writerow(["crop", "type", "dossier_actuel", "lecture_vlm", "normalise", "decision"])
             w.writerows(result["decisions"])
         emit("review_info", message=f"Rapport écrit : {report}")
-    except Exception:
-        pass
+    except Exception as exc:
+        log.exception("Echec ecriture du rapport _REVIEW_IA.csv")
+        emit("review_error", message=f"Rapport _REVIEW_IA.csv non écrit : {exc}")
 
     if result["errors"] and result.get("last_error"):
         emit("review_info", message=f"⚠️ {result['errors']} appels en erreur. "
