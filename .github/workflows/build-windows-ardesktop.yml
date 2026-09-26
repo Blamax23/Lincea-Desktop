@@ -17,7 +17,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           lfs: true          # necessaire : apex-2.pt (154 Mo) est stocke via Git LFS
 
