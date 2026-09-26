@@ -34,20 +34,17 @@ machine du vidéaste, sauf s'il choisit de vendre).
 
 ---
 
-## 2. Les deux bases de code
+## 2. Les bases de code
 
 ```
 Rallye/
-├── classifier/     -> app desktop PRODUIT (avec auth + licence, vendue en abonnement)
-├── ARDesktop/      -> copie figée SANS auth, livrée au pote pour un usage immédiat
+├── classifier/     -> app desktop (avec auth + licence, vendue en abonnement)
 └── adrille-rallye/ -> site web (Next.js + Supabase + Stripe)
 ```
 
-`ARDesktop` a été créé pour livrer tout de suite une version fonctionnelle au
-pote pendant que `classifier` continue de recevoir l'auth/la licence/les
-nouvelles fonctions. **Les deux ne sont pas synchronisées automatiquement** :
-un changement fait dans l'un (ex. support `.mts`, correctifs de packaging)
-doit être répercuté manuellement dans l'autre si on veut qu'il en profite.
+L'ancienne copie `ARDesktop/` (version figée sans auth) a été supprimée : la
+version sans connexion est désormais l'édition « libre » de `classifier`,
+compilée par la CI (`gh workflow run "Build Windows EXE" -f edition=free`).
 
 ---
 
@@ -90,7 +87,7 @@ doit être répercuté manuellement dans l'autre si on veut qu'il en profite.
   faux négatifs dus à un mauvais recadrage YOLO.
 - Modèle IA sélectionnable dans l'UI (liste centralisée dans `ai_models.py`).
 
-### Authentification & licence (`classifier/` uniquement, pas `ARDesktop/`)
+### Authentification & licence (édition « licensed » uniquement)
 - Écran de connexion complet (email/mot de passe via Supabase Auth).
 - **Licence signée cryptographiquement (Ed25519)** : le serveur signe avec
   une clé privée, l'app vérifie avec la clé publique embarquée — un

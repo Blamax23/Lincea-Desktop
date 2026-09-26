@@ -1,7 +1,0 @@
-# Dependances de DEV uniquement (tests) - jamais embarquees dans le build
-# PyInstaller livre aux clients. Installer en plus de src/requirements.txt :
-#   pip install -r src/requirements.txt -r dev-requirements.txt
-# Lancer les tests : pytest tests/ -v
-# Analyse statique : python -m pyflakes src tests
-pytest==9.1.1
-pyflakes==4.0.0
