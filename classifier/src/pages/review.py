@@ -13,13 +13,14 @@ import customtkinter as ctk
 
 from log_setup import get_logger
 from theme import F_TITLE, F_SECTION
-from rallye_common import VIDEO_EXTENSIONS, dedupe_dest_path
+from widgets import outline_button
+from rallye_common import PHOTO_EXTENSIONS, dedupe_dest_path, is_valid_number, media_in
 
 log = get_logger("review")
 
 
 def _sidecar_pattern(clip_stem: str):
-    return re.compile(rf"(^|_){re.escape(clip_stem)}(?=_p\d{{2}}_|_full$|$)")
+    return re.compile(rf"(^|_){re.escape(clip_stem)}(?=_p\d{{2}}_|_full$|_crop$|$)")
 
 
 def is_sidecar_of(jpg_stem: str, clip_stem: str) -> bool:
@@ -27,9 +28,10 @@ def is_sidecar_of(jpg_stem: str, clip_stem: str) -> bool:
 
     Noms produits par le moteur : un clip multi-passages et son crop partagent
     le meme radical ; une video rangee entiere garde son nom d'origine et ses
-    crops s'appellent <sous-dossiers_><nom>_pNN_<timecode>. Aucune hypothese
-    sur la marque de camera (Sony C0001, GoPro GOPR0001, DJI, iPhone...)."""
-    if jpg_stem in (clip_stem, f"{clip_stem}_full"):
+    crops s'appellent <sous-dossiers_><nom>_pNN_<timecode> ; le crop d'une
+    photo s'appelle <photo>_crop. Aucune hypothese sur la marque de camera
+    (Sony C0001, GoPro GOPR0001, DJI, iPhone...)."""
+    if jpg_stem in (clip_stem, f"{clip_stem}_full", f"{clip_stem}_crop"):
         return True
     return re.search(rf"(^|_){re.escape(clip_stem)}_p\d{{2}}_", jpg_stem) is not None
 
@@ -51,6 +53,12 @@ class ReviewPage(ctk.CTkFrame):
     """
     DOUBT = "_A_VERIFIER"
     NORES = "_SANS_RESULTAT"
+    VIEW_FILES = "Fichiers"
+    VIEW_PHOTOS = "Photos"
+    GALLERY_COLUMNS = 3
+    GALLERY_THUMB = 170   # côté max d'une vignette de la galerie, en px
+    INVALID_NUMBER_MSG = ("« {} » n'est pas un numéro valide : de 1 à 999 sans zéro "
+                          "devant, ou 0 / 00 suivi d'une lettre (0A, 00B).")
 
     def __init__(self, master, classify_page=None):
         super().__init__(master, fg_color="transparent")
@@ -60,6 +68,7 @@ class ReviewPage(ctk.CTkFrame):
         self.expanded = set()        # Paths des noeuds dépliés (arbre des numéros)
         self.current_clip = None
         self._thumb_ref = None
+        self.photo_view = False      # affichage « Photos » : galerie au lieu de la liste
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
@@ -77,12 +86,16 @@ class ReviewPage(ctk.CTkFrame):
         self.folder_label.grid(row=0, column=1, sticky="w", padx=6)
         ctk.CTkButton(bar, text="Depuis le dernier tri", width=150,
                       command=self._load_from_classify).grid(row=0, column=2, padx=6)
-        ctk.CTkButton(bar, text="Exporter le récap CSV", width=160,
-                      command=self._export_recap).grid(row=0, column=3, padx=6)
-        ctk.CTkButton(bar, text="↻", width=40, command=self._refresh).grid(row=0, column=4, padx=(6, 10))
+        # Affichage : liste de tous les fichiers, ou galerie des seules photos.
+        self.view_mode = ctk.CTkSegmentedButton(bar, values=[self.VIEW_FILES, self.VIEW_PHOTOS],
+                                                command=self._set_view_mode)
+        self.view_mode.set(self.VIEW_FILES)
+        self.view_mode.grid(row=0, column=3, padx=6)
+        outline_button(bar, "Actualiser", self._refresh, width=96).grid(row=0, column=4, padx=(6, 10))
 
         # Zone principale : 3 colonnes (numéros | clips | aperçu+actions)
         main = ctk.CTkFrame(self, fg_color="transparent")
+        self._main = main
         main.grid(row=2, column=0, sticky="nsew")
         main.grid_columnconfigure(0, weight=1)
         main.grid_columnconfigure(1, weight=1)
@@ -110,7 +123,7 @@ class ReviewPage(ctk.CTkFrame):
         col1.grid(row=0, column=1, sticky="nsew", padx=6)
         col1.grid_columnconfigure(0, weight=1)
         col1.grid_rowconfigure(1, weight=1)
-        self.clips_title = ctk.CTkLabel(col1, text="Clips", font=F_SECTION)
+        self.clips_title = ctk.CTkLabel(col1, text="Fichiers", font=F_SECTION)
         self.clips_title.grid(row=0, column=0, sticky="w", padx=10, pady=8)
         self.clips_list = ctk.CTkScrollableFrame(col1, fg_color="transparent")
         self.clips_list.grid(row=1, column=0, sticky="nsew", padx=6, pady=(0, 8))
@@ -123,15 +136,14 @@ class ReviewPage(ctk.CTkFrame):
         ctk.CTkLabel(col2, text="Aperçu", font=F_SECTION).grid(row=0, column=0, sticky="w", padx=10, pady=8)
         # tkinter.Label (et non CTkLabel) : la gestion d'image de CTkLabel est buggée
         # (références d'images Tk détruites -> "image pyimageN doesn't exist").
-        _pbg = "gray17" if ctk.get_appearance_mode() == "Dark" else "gray86"
-        self.preview = Label(col2, text="Sélectionne un clip", fg="gray",
-                             bg=_pbg, cursor="hand2")
+        self.preview = Label(col2, text="Sélectionne un fichier", fg="gray",
+                             bg=self._preview_bg(), cursor="hand2")
         self.preview.grid(row=1, column=0, padx=10, pady=6, sticky="ew")
         self.preview.bind("<Button-1>", lambda e: self._open_current_in_player())
         self._preview_photo = None
         self.clip_name = ctk.CTkLabel(col2, text="", text_color="gray", wraplength=260)
         self.clip_name.grid(row=2, column=0, padx=10, pady=(0, 4))
-        self.open_btn = ctk.CTkButton(col2, text="▶ Ouvrir dans le lecteur",
+        self.open_btn = ctk.CTkButton(col2, text="Ouvrir dans le lecteur",
                                       command=self._open_current_in_player)
         self.open_btn.grid(row=3, column=0, sticky="ew", padx=10, pady=(0, 8))
 
@@ -140,12 +152,13 @@ class ReviewPage(ctk.CTkFrame):
         actions.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(actions, text="Déplacer vers le numéro :").grid(row=0, column=0, sticky="w")
         self.move_combo = ctk.CTkComboBox(actions, values=[])
+        self.move_combo.set("")  # sinon CustomTkinter affiche « CTkComboBox »
         self.move_combo.grid(row=1, column=0, sticky="ew", pady=(2, 6))
-        ctk.CTkButton(actions, text="Déplacer le clip", command=self._move_clip).grid(
+        ctk.CTkButton(actions, text="Déplacer le fichier", command=self._move_clip).grid(
             row=2, column=0, sticky="ew", pady=2)
-        ctk.CTkButton(actions, text="Supprimer le clip", fg_color="#a33", hover_color="#c44",
+        ctk.CTkButton(actions, text="Supprimer le fichier", fg_color="#a33", hover_color="#c44",
                       command=self._delete_clip).grid(row=3, column=0, sticky="ew", pady=2)
-        ctk.CTkButton(actions, text="🗑 Supprimer ce dossier vide", fg_color="gray35",
+        ctk.CTkButton(actions, text="Supprimer ce dossier vide", fg_color="gray35",
                       hover_color="#a33", command=self._delete_folder).grid(
             row=4, column=0, sticky="ew", pady=(8, 2))
 
@@ -159,27 +172,13 @@ class ReviewPage(ctk.CTkFrame):
             self.output_dir = Path(d)
             self._refresh()
 
-    def _export_recap(self):
-        """Régénère _RECAP.csv depuis l'état ACTUEL des dossiers (corrections incluses)."""
-        if not self.output_dir:
-            messagebox.showwarning("Récap CSV", "Charge d'abord un dossier de sortie.")
-            return
-        from engine import export_recap_from_folder
-        path = export_recap_from_folder(str(self.output_dir))
-        if not path:
-            messagebox.showerror("Récap CSV", "Échec de l'export du récap.")
-            return
-        messagebox.showinfo("Récap CSV",
-                            f"Récap exporté (reflète l'état actuel des dossiers) :\n{path}")
-        try:
-            if sys.platform == "darwin":
-                subprocess.run(["open", "-R", path], check=False)
-            elif sys.platform.startswith("win"):
-                os.startfile(os.path.dirname(path))  # noqa: type ignore[attr-defined]
-            else:
-                subprocess.run(["xdg-open", os.path.dirname(path)], check=False)
-        except Exception:
-            log.exception("Ouverture du dossier du recap %s impossible", path)
+    def _set_view_mode(self, value):
+        """Fichiers <-> Photos. En « Photos », cliquer sur un numéro affiche
+        directement ses photos en grand (galerie), sans les vidéos."""
+        self.photo_view = value == self.VIEW_PHOTOS
+        # La galerie a besoin de place : elle prend deux parts de largeur.
+        self._main.grid_columnconfigure(1, weight=2 if self.photo_view else 1)
+        self._rescan_keep_selection()
 
     def _load_from_classify(self):
         if self.classify_page is None:
@@ -187,6 +186,12 @@ class ReviewPage(ctk.CTkFrame):
         path = self.classify_page.output_entry.get().strip()
         if path:
             self.output_dir = Path(path)
+            # Tri photo -> on vérifie naturellement en galerie.
+            is_photo = self.classify_page.media_mode.get() == "Photos"
+            if is_photo != self.photo_view:
+                self.view_mode.set(self.VIEW_PHOTOS if is_photo else self.VIEW_FILES)
+                self.photo_view = is_photo
+                self._main.grid_columnconfigure(1, weight=2 if is_photo else 1)
             self._refresh()
         else:
             self.status.configure(text="Aucun dossier de sortie défini dans 'Classer'.")
@@ -206,8 +211,17 @@ class ReviewPage(ctk.CTkFrame):
 
     @staticmethod
     def _clips_in(folder: Path):
-        return sorted([f for f in folder.iterdir()
-                       if f.is_file() and f.suffix.lower() in VIDEO_EXTENSIONS])
+        """Vidéos ET photos du dossier (sans les crops générés par le moteur)."""
+        return media_in(folder)
+
+    @staticmethod
+    def _photos_in(folder: Path):
+        """Photos de l'utilisateur seulement (ni vidéos, ni crops du moteur)."""
+        return [f for f in media_in(folder) if f.suffix.lower() in PHOTO_EXTENSIONS]
+
+    def _shown_in(self, folder: Path):
+        """Fichiers affichés pour un dossier selon l'affichage choisi."""
+        return self._photos_in(folder) if self.photo_view else self._clips_in(folder)
 
     def _subdirs(self, folder: Path):
         try:
@@ -261,8 +275,8 @@ class ReviewPage(ctk.CTkFrame):
                 for sd in subdirs:
                     self._render_node(sd, depth + 1)
         else:
-            # Feuille : clic = lister les clips.
-            n = len(self._clips_in(folder))
+            # Feuille : clic = lister les clips (ou les photos en affichage Photos).
+            n = len(self._shown_in(folder))
             color = "#7a2a2a" if folder.name == self.NORES else None
             btn = ctk.CTkButton(self.numbers_list, text=f"{folder.name}   ({n})", anchor="w",
                                 fg_color=color,
@@ -294,8 +308,8 @@ class ReviewPage(ctk.CTkFrame):
         self.current_clip = None
         for w in self.clips_list.winfo_children():
             w.destroy()
-        self.clips_title.configure(text="Clips")
-        self.preview.configure(image="", text="Sélectionne un clip")
+        self.clips_title.configure(text="Fichiers")
+        self.preview.configure(image="", text="Sélectionne un fichier")
         self.clip_name.configure(text="")
 
     def _rescan_keep_selection(self):
@@ -304,21 +318,24 @@ class ReviewPage(ctk.CTkFrame):
         folder = self.current_folder
         self._rebuild_numbers()
         self.current_clip = None
-        self.preview.configure(image="", text="Sélectionne un clip")
+        self.preview.configure(image="", text="Sélectionne un fichier")
         self.clip_name.configure(text="")
         if folder and folder.exists():
             self._select_folder(folder)
         else:  # le dossier courant est devenu vide / supprimé
             for w in self.clips_list.winfo_children():
                 w.destroy()
-            self.clips_title.configure(text="Clips")
+            self.clips_title.configure(text="Fichiers")
             self.current_folder = None
 
     # ── Sélection ────────────────────────────────────────────────────────
     def _crop_for_clip(self, clip: Path):
         """Le crop (.jpg) associé à un clip, à défaut sa frame complète."""
         images = sorted(self._sidecars(clip), key=lambda f: (f.stem.endswith("_full"), f.name))
-        return images[0] if images else None
+        if images:
+            return images[0]
+        # Photo sans crop : la photo elle-meme sert d'apercu.
+        return clip if clip.suffix.lower() in PHOTO_EXTENSIONS else None
 
     @staticmethod
     def _image_thumb(path: Path, width: int = 76):
@@ -347,11 +364,11 @@ class ReviewPage(ctk.CTkFrame):
         if self.current_clip:
             self._open_in_player(self.current_clip)
         else:
-            self.status.configure(text="Sélectionne d'abord un clip.")
+            self.status.configure(text="Sélectionne d'abord un fichier.")
 
     def _select_folder(self, folder: Path):
         self.current_folder = folder
-        self.clips_title.configure(text=f"Clips — {folder.name}")
+        self.clips_title.configure(text=f"Fichiers — {folder.name}")
         for w in self.clips_list.winfo_children():
             w.destroy()
         # Repart du haut : sinon, en venant d'un dossier avec beaucoup de clips
@@ -361,11 +378,18 @@ class ReviewPage(ctk.CTkFrame):
         self.clips_list._parent_canvas.yview_moveto(0)
         self._clip_thumb_refs = []  # garde les CTkImage en vie
         self._clip_btns = []        # [(button, clip)] pour le surlignage
+        for col in range(self.GALLERY_COLUMNS):
+            self.clips_list.grid_columnconfigure(col, weight=0)
         self.clips_list.grid_columnconfigure(0, weight=1)
-        clips = self._clips_in(folder)
+        clips = self._shown_in(folder)
         if not clips:
-            ctk.CTkLabel(self.clips_list, text="Aucun clip", text_color="gray").grid(
+            empty = "Aucune photo" if self.photo_view else "Aucun fichier"
+            ctk.CTkLabel(self.clips_list, text=empty, text_color="gray").grid(
                 row=0, column=0, sticky="w", padx=6, pady=4)
+            return
+        if self.photo_view:
+            self.clips_title.configure(text=f"Photos — {folder.name}  ({len(clips)})")
+            self._show_gallery(clips)
             return
         for i, clip in enumerate(clips):
             crop = self._crop_for_clip(clip)
@@ -379,13 +403,54 @@ class ReviewPage(ctk.CTkFrame):
                                 text_color=("gray10", "gray90"),
                                 command=lambda c=clip: self._select_clip(c))
             btn.grid(row=i, column=0, sticky="ew", pady=2, padx=(0, 2))
-            ctk.CTkButton(self.clips_list, text="▶", width=40,
-                          command=lambda c=clip: self._open_in_player(c)).grid(
+            outline_button(self.clips_list, "Lire",
+                           lambda c=clip: self._open_in_player(c), width=52).grid(
                 row=i, column=1, pady=2)
             self._clip_btns.append((btn, clip))
 
+    def _show_gallery(self, photos):
+        """Grille de vignettes des photos. Clic = sélection (pour déplacer ou
+        supprimer), double-clic = ouvrir dans la visionneuse."""
+        for col in range(self.GALLERY_COLUMNS):
+            self.clips_list.grid_columnconfigure(col, weight=1, uniform="gallery")
+        for i, photo in enumerate(photos):
+            thumb = self._photo_thumb(photo, self.GALLERY_THUMB)
+            if thumb is not None:
+                self._clip_thumb_refs.append(thumb)
+            name = photo.name if len(photo.name) <= 22 else photo.name[:19] + "…"
+            tile = ctk.CTkButton(self.clips_list, image=thumb, text=name, compound="top",
+                                 height=self.GALLERY_THUMB + 30,
+                                 fg_color=("gray90", "gray17"), hover_color=("gray80", "gray25"),
+                                 text_color=("gray10", "gray90"),
+                                 command=lambda p=photo: self._select_clip(p))
+            tile.grid(row=i // self.GALLERY_COLUMNS, column=i % self.GALLERY_COLUMNS,
+                      sticky="nsew", padx=3, pady=3)
+            tile.bind("<Double-Button-1>", lambda _e, p=photo: self._open_in_player(p))
+            self._clip_btns.append((tile, photo))
+
+    @staticmethod
+    def _photo_thumb(path: Path, size: int):
+        """Vignette d'une photo (orientation EXIF respectée), ou None. draft()
+        décode le JPEG directement en basse résolution : rapide même sur des
+        photos de 24 Mpx."""
+        try:
+            from PIL import Image, ImageOps
+            img = Image.open(path)
+            img.draft("RGB", (size * 2, size * 2))
+            img = ImageOps.exif_transpose(img).convert("RGB")
+            img.thumbnail((size, size))
+            return ctk.CTkImage(light_image=img, dark_image=img, size=img.size)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _preview_bg():
+        """Fond de l'apercu (tkinter.Label ne suit pas le theme tout seul)."""
+        return "gray17" if ctk.get_appearance_mode() == "Dark" else "gray86"
+
     def _select_clip(self, clip: Path):
         self.current_clip = clip
+        self.preview.configure(bg=self._preview_bg())
         # Surligne le clip sélectionné (repère visuel clair).
         for btn, c in getattr(self, "_clip_btns", []):
             try:
@@ -396,20 +461,21 @@ class ReviewPage(ctk.CTkFrame):
         # Aperçu = le CROP via tkinter.Label + ImageTk (référence forte gardée).
         # La sélection ne doit JAMAIS casser à cause de l'aperçu -> tout est protégé.
         try:
-            crop = self._crop_for_clip(clip)
+            is_photo = clip.suffix.lower() in PHOTO_EXTENSIONS
+            crop = clip if (self.photo_view and is_photo) else self._crop_for_clip(clip)
             if crop:
-                from PIL import Image, ImageTk
-                img = Image.open(crop).convert("RGB")
+                from PIL import Image, ImageOps, ImageTk
+                img = ImageOps.exif_transpose(Image.open(crop)).convert("RGB")
                 w = 240
                 h = max(1, int(img.height * (w / img.width)))
                 self._preview_photo = ImageTk.PhotoImage(img.resize((w, h)))
                 self.preview.configure(image=self._preview_photo, text="")
             else:
                 self._preview_photo = None
-                self.preview.configure(image="", text="Pas de crop — clique ▶ pour lire la vidéo")
+                self.preview.configure(image="", text="Pas d'aperçu — clique « Lire » pour ouvrir le fichier")
         except Exception:
             self._preview_photo = None
-            self.preview.configure(image="", text="Aperçu indisponible — clique ▶ pour lire")
+            self.preview.configure(image="", text="Aperçu indisponible — clique « Lire » pour ouvrir le fichier")
 
     def _bind_scroll(self, widget):
         """Molette sur la liste des numéros (col0) même par-dessus un bouton :
@@ -476,9 +542,9 @@ class ReviewPage(ctk.CTkFrame):
         name = self._ask_folder_name()
         if not name:
             return
-        name = name.strip()
-        if not name or any(c in name for c in r'\/:*?"<>|'):
-            messagebox.showerror("Nouveau dossier", "Nom invalide.")
+        name = name.strip().upper()
+        if not is_valid_number(name):
+            messagebox.showerror("Nouveau dossier", self.INVALID_NUMBER_MSG.format(name))
             return
         dest = self.output_dir / name
         if dest.exists():
@@ -504,7 +570,7 @@ class ReviewPage(ctk.CTkFrame):
             return
         remaining = self._clips_in(folder)
         if remaining:
-            self.status.configure(text=f"Vide-le d'abord : {len(remaining)} clip(s) encore dedans.")
+            self.status.configure(text=f"Vide-le d'abord : {len(remaining)} fichier(s) encore dedans.")
             return
         if not messagebox.askyesno(
             "Supprimer le dossier",
@@ -523,25 +589,32 @@ class ReviewPage(ctk.CTkFrame):
         self._rebuild_numbers()
         for w in self.clips_list.winfo_children():
             w.destroy()
-        self.clips_title.configure(text="Clips")
-        self.preview.configure(image="", text="Sélectionne un clip")
+        self.clips_title.configure(text="Fichiers")
+        self.preview.configure(image="", text="Sélectionne un fichier")
         self.clip_name.configure(text="")
 
     # ── Actions fichiers ─────────────────────────────────────────────────
     @staticmethod
     def _sidecars(clip: Path):
-        """Images (.jpg) à déplacer/supprimer avec le clip : crops + frame complète."""
+        """Images (.jpg) à déplacer/supprimer avec le clip : crops + frame complète.
+        Une photo .jpg n'est jamais son propre crop."""
         return [f for f in clip.parent.iterdir()
-                if f.is_file() and f.suffix.lower() == ".jpg" and is_sidecar_of(f.stem, clip.stem)]
+                if f.is_file() and f != clip and f.suffix.lower() == ".jpg"
+                and is_sidecar_of(f.stem, clip.stem)]
 
     def _move_clip(self):
         if not self.current_clip:
-            self.status.configure(text="Sélectionne d'abord un clip.")
+            self.status.configure(text="Sélectionne d'abord un fichier.")
             return
         target = self.move_combo.get().strip()
         if not target:
             self.status.configure(text="Indique un numéro cible.")
             return
+        if target != self.NORES:
+            target = target.upper()
+            if not is_valid_number(target):
+                self.status.configure(text=self.INVALID_NUMBER_MSG.format(target))
+                return
         dest = self.output_dir / target
         clip = self.current_clip
         if dest.resolve() == clip.parent.resolve():
@@ -565,10 +638,10 @@ class ReviewPage(ctk.CTkFrame):
 
     def _delete_clip(self):
         if not self.current_clip:
-            self.status.configure(text="Sélectionne d'abord un clip.")
+            self.status.configure(text="Sélectionne d'abord un fichier.")
             return
         if not messagebox.askyesno(
-            "Supprimer le clip",
+            "Supprimer le fichier",
             f"Supprimer définitivement « {self.current_clip.name} » ?\nCette action est irréversible.",
         ):
             return
@@ -578,7 +651,7 @@ class ReviewPage(ctk.CTkFrame):
         except Exception as exc:
             self.status.configure(text=f"Erreur suppression : {exc}")
             return
-        self.status.configure(text="Clip supprimé.")
+        self.status.configure(text="Fichier supprimé.")
         self._rescan_keep_selection()
 
 

@@ -18,6 +18,8 @@ from pages.review import ReviewPage
 from pages.montage_page import MontagePage
 from pages.help import HelpPage
 
+THEMES = {"Clair": "light", "Sombre": "dark", "Auto": "system"}
+
 
 class App(ctk.CTk):
     def __init__(self):
@@ -66,7 +68,8 @@ class App(ctk.CTk):
         card.grid_propagate(False)
         card.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(card, text="🏁", font=("Segoe UI", 46)).grid(row=0, column=0, pady=(38, 0))
+        ctk.CTkFrame(card, width=48, height=6, corner_radius=3,
+                     fg_color=BRAND_RED).grid(row=0, column=0, pady=(48, 10))
         ctk.CTkLabel(card, text="Adrille Rallye", font=F_TITLE).grid(row=1, column=0, pady=(2, 0))
         ctk.CTkLabel(card, text="Tri automatique de vidéos de rallye",
                      text_color="gray").grid(row=2, column=0, pady=(2, 22))
@@ -120,19 +123,34 @@ class App(ctk.CTk):
         sidebar.grid_propagate(False)
         sidebar.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(sidebar, text="🏁  Adrille", font=F_TITLE).grid(
-            row=0, column=0, padx=20, pady=(24, 18), sticky="w")
-        self.nav_classify = self._nav_button(sidebar, 1, "  Classer", "classify")
-        self.nav_review = self._nav_button(sidebar, 2, "  Vérifier", "review")
-        self.nav_montage = self._nav_button(sidebar, 3, "  Montage", "montage")
-        self.nav_help = self._nav_button(sidebar, 4, "  Aide", "help")
+        # En-tête : nom de l'app + liseré de la charte.
+        brand = ctk.CTkFrame(sidebar, fg_color="transparent")
+        brand.grid(row=0, column=0, padx=20, pady=(24, 22), sticky="w")
+        ctk.CTkFrame(brand, width=4, height=40, corner_radius=2,
+                     fg_color=BRAND_RED).grid(row=0, column=0, rowspan=2, padx=(0, 10))
+        ctk.CTkLabel(brand, text="Adrille Rallye", font=("Segoe UI", 18, "bold")).grid(
+            row=0, column=1, sticky="sw")
+        ctk.CTkLabel(brand, text="Classificateur", text_color="gray",
+                     font=("Segoe UI", 11)).grid(row=1, column=1, sticky="nw")
+
+        # Navigation : les 3 étapes dans l'ordre, puis l'aide JUSTE en dessous.
+        ctk.CTkLabel(sidebar, text="ÉTAPES", text_color="gray",
+                     font=("Segoe UI", 10, "bold")).grid(row=1, column=0, padx=24, pady=(0, 2), sticky="w")
+        self.nav_classify = self._nav_button(sidebar, 2, "1   Classer", "classify")
+        self.nav_review = self._nav_button(sidebar, 3, "2   Vérifier", "review")
+        self.nav_montage = self._nav_button(sidebar, 4, "3   Montage", "montage")
+        ctk.CTkFrame(sidebar, height=1, fg_color=("gray78", "gray28")).grid(
+            row=5, column=0, padx=20, pady=8, sticky="ew")
+        self.nav_help = self._nav_button(sidebar, 6, "?   Aide", "help")
+
+        # Espace élastique SOUS la navigation : pousse le compte et le choix
+        # d'apparence tout en bas, sans jamais décaler les boutons du menu.
+        sidebar.grid_rowconfigure(7, weight=1)
 
         if LICENSE_REQUIRED:
-            sidebar.grid_rowconfigure(5, weight=1)  # espace élastique
-
             # Espace utilisateur
             user = ctk.CTkFrame(sidebar, corner_radius=12)
-            user.grid(row=6, column=0, padx=12, pady=(0, 8), sticky="ew")
+            user.grid(row=8, column=0, padx=12, pady=(0, 8), sticky="ew")
             user.grid_columnconfigure(1, weight=1)
             self.user_avatar = ctk.CTkLabel(user, text="", width=42, height=42, corner_radius=21,
                                             fg_color=BRAND_RED, text_color="white",
@@ -149,23 +167,20 @@ class App(ctk.CTk):
                                             border_color=("gray70", "gray40"),
                                             text_color=("gray20", "gray85"),
                                             hover_color=MUTED_HOVER, command=self._logout)
-            self.logout_btn.grid(row=7, column=0, padx=12, pady=(0, 12), sticky="ew")
-            appearance_row = 8
+            self.logout_btn.grid(row=9, column=0, padx=12, pady=(0, 12), sticky="ew")
+            appearance_row = 10
         else:
-            # Pas de compte a afficher (edition libre) : l'espace elastique
-            # pousse directement le bloc Apparence en bas de la sidebar.
-            sidebar.grid_rowconfigure(4, weight=1)
-            appearance_row = 5
+            appearance_row = 8
 
-        # Apparence : switch moderne à icônes clair / sombre / système
+        # Apparence : clair / sombre / suivre le système
         appearance = ctk.CTkFrame(sidebar, fg_color="transparent")
         appearance.grid(row=appearance_row, column=0, padx=12, pady=(0, 18), sticky="ew")
         appearance.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(appearance, text="Apparence", text_color="gray",
                      font=("Segoe UI", 11)).grid(row=0, column=0, sticky="w", pady=(0, 4))
-        self.theme = ctk.CTkSegmentedButton(appearance, values=["☀", "🌙", "🖥"],
+        self.theme = ctk.CTkSegmentedButton(appearance, values=list(THEMES),
                                             command=self._set_theme)
-        self.theme.set("🌙")
+        self.theme.set("Sombre")
         self.theme.grid(row=1, column=0, sticky="ew")
 
         # Pages
@@ -185,8 +200,9 @@ class App(ctk.CTk):
         return view
 
     def _nav_button(self, sidebar, row, text, name):
-        btn = ctk.CTkButton(sidebar, text=text, anchor="w", height=38,
-                            fg_color="transparent", text_color=("gray10", "gray90"),
+        btn = ctk.CTkButton(sidebar, text=text, anchor="w", height=38, corner_radius=8,
+                            font=("Segoe UI", 13), fg_color="transparent",
+                            text_color=("gray10", "gray90"),
                             hover_color=MUTED_HOVER, command=lambda: self.show(name))
         btn.grid(row=row, column=0, padx=12, pady=4, sticky="ew")
         return btn
@@ -204,7 +220,7 @@ class App(ctk.CTk):
         can_montage = self.license.has("montage")
         self.nav_montage.configure(
             state="normal" if can_montage else "disabled",
-            text="  Montage" if can_montage else "  🔒 Montage")
+            text="3   Montage" if can_montage else "3   Montage (verrouillé)")
 
     def _logout(self):
         licensing.logout()
@@ -219,10 +235,12 @@ class App(ctk.CTk):
                          ("help", self.nav_help)):
             if str(btn.cget("state")) == "disabled":
                 continue
-            btn.configure(fg_color=BRAND_RED if key == name else "transparent")
+            active = key == name
+            btn.configure(fg_color=BRAND_RED if active else "transparent",
+                          text_color="white" if active else ("gray10", "gray90"))
 
     def _set_theme(self, value):
-        ctk.set_appearance_mode({"☀": "light", "🌙": "dark", "🖥": "system"}[value])
+        ctk.set_appearance_mode(THEMES[value])
 
 
 def main():

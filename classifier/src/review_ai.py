@@ -37,7 +37,8 @@ from typing import Callable, Optional
 from log_setup import get_logger
 from rallye_common import (VIDEO_EXTENSIONS as VIDEO_EXTS,
                            MEDIA_EXTENSIONS as MEDIA_EXTS,
-                           normalize_number, is_valid_number, load_startlist)
+                           normalize_number, is_valid_number, load_startlist,
+                           is_sidecar_image)
 log = get_logger("review_ai")
 
 # Modèle vision, configurable via .env (GEMINI_MODEL). Défaut = flash (accessible
@@ -142,11 +143,15 @@ def gather_crops(output_path: Path, doubts_only: bool = False):
             else:
                 for crop in _base_jpgs(sub):
                     items.append((crop, sub.name, "doubt"))
-    # _SANS_RESULTAT : vidéos où YOLO n'a rien vu -> on tente quand même le VLM.
+    # _SANS_RESULTAT : médias où YOLO n'a rien vu -> on tente quand même le VLM
+    # (une photo est envoyée telle quelle, une vidéo via une frame du milieu).
     nores = output_path / NO_RESULT_FOLDER
     if not doubts_only and nores.exists():
         for v in sorted(nores.iterdir()):
-            if v.is_file() and v.suffix.lower() in VIDEO_EXTS:
+            if (v.is_file() and v.suffix.lower() in _VLM_MIME
+                    and not is_sidecar_image(v)):
+                items.append((v, None, "no_result"))
+            elif v.is_file() and v.suffix.lower() in VIDEO_EXTS:
                 frame_img = v.with_name(v.stem + "_full.jpg")
                 if not frame_img.exists():
                     _sample_middle_frame(v, frame_img)
@@ -173,16 +178,37 @@ def find_video_for_crop(crop_path: Path) -> Optional[Path]:
 
 
 # ── Appel VLM ────────────────────────────────────────────────────────────────
+# Formats d'image envoyables tels quels au VLM.
+_VLM_MIME = {".jpg": "image/jpeg", ".jpeg": "image/jpeg",
+             ".png": "image/png", ".webp": "image/webp"}
+
+
+def image_for_vlm(crop: Path) -> Path:
+    """Image a envoyer au VLM pour ce crop : l'image ENTIERE plutot que le crop
+    (un mauvais crop YOLO coupe parfois le numero).
+    - video : la frame complete `<crop>_full.jpg` sauvee par le moteur ;
+    - photo : la photo d'origine elle-meme (si son format est accepte)."""
+    full = crop.with_name(crop.stem + "_full.jpg")
+    if full.exists() and full != crop:
+        return full
+    if crop.stem.endswith("_crop"):
+        source = find_video_for_crop(crop)
+        if source is not None and source.suffix.lower() in _VLM_MIME:
+            return source
+    return crop
+
+
 def read_number_vlm(client, crop_path: Path) -> str:
     from google.genai import types
     data = crop_path.read_bytes()
+    mime = _VLM_MIME.get(crop_path.suffix.lower(), "image/jpeg")
     last_exc = None
     for attempt in range(4):  # retry/backoff (limites de débit, erreurs transitoires)
         try:
             resp = client.models.generate_content(
                 model=GEMINI_MODEL,
                 contents=[
-                    types.Part.from_bytes(data=data, mime_type="image/jpeg"),
+                    types.Part.from_bytes(data=data, mime_type=mime),
                     PROMPT,
                 ],
             )
@@ -216,7 +242,7 @@ def review_output(
         if on_event:
             on_event({"type": t, **kw})
 
-    result = {"calls": 0, "ok": 0, "moved": 0, "flagged": 0, "unreadable": 0,
+    result = {"calls": 0, "ok": 0, "promoted": 0, "moved": 0, "flagged": 0, "unreadable": 0,
               "errors": 0, "last_error": "", "paused": False, "decisions": []}
 
     if not output_path.exists():
@@ -274,10 +300,7 @@ def review_output(
         if (stop_event is not None and stop_event.is_set()) or quota_dead.is_set():
             return
         crop, current, kind = item
-        # On envoie la frame COMPLÈTE si elle existe (évite les mauvais crops) ;
-        # sinon on retombe sur le crop lui-même.
-        full = crop.with_name(crop.stem + "_full.jpg")
-        image_path = full if (full.exists() and full != crop) else crop
+        image_path = image_for_vlm(crop)
         rate_limit()
         try:
             raw = read_number_vlm(client, image_path)
@@ -307,6 +330,7 @@ def review_output(
             n_done = done["n"]
 
         # Decision
+        dest = None
         if raw.strip().upper() == "X" or not norm or not is_valid_number(norm):
             decision = "illisible_vlm"
             with lock:
@@ -316,6 +340,15 @@ def review_output(
             decision = "hors_liste"
             with lock:
                 result["ok"] += 1
+        elif current is not None and norm == current and kind == "doubt":
+            # Numero douteux de l'OCR confirme par le VLM : deux lecteurs
+            # independants sont d'accord -> on le range dans le dossier fiable
+            # (sinon tout ce que l'IA confirme resterait "a verifier").
+            decision = "confirme_fiable"
+            dest = output_path / norm
+            with lock:
+                result["ok"] += 1
+                result["promoted"] += 1
         elif current is not None and norm == current:
             decision = "confirme"
             with lock:
@@ -336,20 +369,25 @@ def review_output(
                 dest = output_path / "_A_VERIFIER" / norm
                 with lock:
                     result["flagged"] += 1
-            if move:
-                # Serialise les deplacements de fichiers entre threads : le
-                # ThreadPoolExecutor traite plusieurs crops EN PARALLELE (le
-                # but est de paralleliser l'attente reseau de l'appel Gemini,
-                # pas les operations disque), mais si deux crops finissent
-                # par cibler le MEME fichier de destination (meme nom dans le
-                # meme dossier-numero), deux os.replace() concurrents peuvent
-                # se marcher dessus et faire disparaitre silencieusement l'un
-                # des deux fichiers source. Le verrou rend cette section
-                # (recherche de la video associee + deplacements) atomique -
-                # cout negligeable, c'est une operation disque rapide.
-                with lock:
-                    dest.mkdir(parents=True, exist_ok=True)
-                    try:
+        if dest is not None and move:
+            # Serialise les deplacements de fichiers entre threads : le
+            # ThreadPoolExecutor traite plusieurs crops EN PARALLELE (le
+            # but est de paralleliser l'attente reseau de l'appel Gemini,
+            # pas les operations disque), mais si deux crops finissent
+            # par cibler le MEME fichier de destination (meme nom dans le
+            # meme dossier-numero), deux os.replace() concurrents peuvent
+            # se marcher dessus et faire disparaitre silencieusement l'un
+            # des deux fichiers source. Le verrou rend cette section
+            # (recherche de la video associee + deplacements) atomique -
+            # cout negligeable, c'est une operation disque rapide.
+            with lock:
+                dest.mkdir(parents=True, exist_ok=True)
+                try:
+                    if not is_sidecar_image(crop):
+                        # Photo de _SANS_RESULTAT envoyee telle quelle :
+                        # c'est le media lui-meme, rien d'autre a deplacer.
+                        movable = [crop]
+                    else:
                         video = find_video_for_crop(crop)
                         full_sib = crop.with_name(crop.stem + "_full.jpg")
                         movable = [crop]
@@ -357,18 +395,18 @@ def review_output(
                             movable.append(full_sib)
                         if video:
                             movable.append(video)
-                        for f in movable:
-                            target = dest / f.name
-                            if f.resolve() != target.resolve():
-                                if target.exists():
-                                    # Collision de nom (rare) : un autre crop a
-                                    # deja pris ce nom de fichier dans ce dossier.
-                                    # On desambiguise plutot que d'ecraser -
-                                    # aucune donnee source n'est perdue.
-                                    target = dest / f"{target.stem}_{os.getpid()}_{id(f)}{target.suffix}"
-                                os.replace(str(f), str(target))
-                    except Exception as exc:
-                        emit("review_item_error", crop=str(crop), error=f"deplacement: {exc}")
+                    for f in movable:
+                        target = dest / f.name
+                        if f.resolve() != target.resolve():
+                            if target.exists():
+                                # Collision de nom (rare) : un autre crop a
+                                # deja pris ce nom de fichier dans ce dossier.
+                                # On desambiguise plutot que d'ecraser -
+                                # aucune donnee source n'est perdue.
+                                target = dest / f"{target.stem}_{os.getpid()}_{id(f)}{target.suffix}"
+                            os.replace(str(f), str(target))
+                except Exception as exc:
+                    emit("review_item_error", crop=str(crop), error=f"deplacement: {exc}")
 
         with lock:
             result["decisions"].append([str(crop), kind, current or "", raw, norm, decision])
@@ -394,9 +432,10 @@ def review_output(
         emit("review_error", message=f"Rapport _REVIEW_IA.csv non écrit : {exc}")
 
     if result["errors"] and result.get("last_error"):
-        emit("review_info", message=f"⚠️ {result['errors']} appels en erreur. "
+        emit("review_info", message=f"Attention : {result['errors']} appels en erreur. "
                                     f"1re erreur : {result['last_error']}")
-    emit("review_done", calls=result["calls"], ok=result["ok"], moved=result["moved"],
+    emit("review_done", calls=result["calls"], ok=result["ok"], promoted=result["promoted"],
+         moved=result["moved"],
          flagged=result["flagged"], unreadable=result["unreadable"], errors=result["errors"])
     return result
 

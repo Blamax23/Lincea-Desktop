@@ -85,3 +85,65 @@ def test_move_clip_to_its_own_folder_is_a_no_op(review_page, tmp_path):
     review_page._move_clip()
 
     assert [f.name for f in (tmp_path / "12").iterdir()] == ["C0001.MP4"]
+
+
+def test_photos_are_listed_and_their_crop_follows_them(review_page, tmp_path):
+    """Avant : la page Verifier ne listait que les videos -> en mode Photos,
+    tous les dossiers paraissaient vides."""
+    for folder in ("12", "47"):
+        (tmp_path / folder).mkdir()
+    (tmp_path / "47" / "IMG_0001.jpg").write_bytes(b"photo")
+    (tmp_path / "47" / "IMG_0001_crop.jpg").write_bytes(b"crop")
+    (tmp_path / "12" / "IMG_0001.jpg").write_bytes(b"autre photo")
+
+    assert [f.name for f in review_page._clips_in(tmp_path / "47")] == ["IMG_0001.jpg"]
+    review_page.current_clip = tmp_path / "47" / "IMG_0001.jpg"
+    review_page.move_combo.set("12")
+    review_page._move_clip()
+
+    dest = tmp_path / "12"
+    assert (dest / "IMG_0001_2.jpg").read_bytes() == b"photo"
+    assert (dest / "IMG_0001_2_crop.jpg").read_bytes() == b"crop"
+    assert review_page._crop_for_clip(dest / "IMG_0001.jpg") == dest / "IMG_0001.jpg"
+    assert not any((tmp_path / "47").iterdir())
+
+
+def test_move_target_starts_empty(review_page):
+    assert review_page.move_combo.get() == ""
+
+
+def _jpg(path):
+    from PIL import Image
+    Image.new("RGB", (400, 300), (120, 30, 30)).save(path)
+
+
+def test_photo_view_shows_only_the_photos(review_page, tmp_path):
+    """Affichage « Photos » : clic sur un numéro -> galerie des photos seules
+    (ni la vidéo, ni le crop du numéro généré par le moteur)."""
+    folder = tmp_path / "12"
+    folder.mkdir()
+    _jpg(folder / "IMG_0001.jpg")
+    _jpg(folder / "IMG_0002.jpg")
+    _jpg(folder / "IMG_0001_crop.jpg")
+    (folder / "C0001.MP4").write_bytes(b"")
+
+    review_page._select_folder(folder)
+    assert {c.name for _b, c in review_page._clip_btns} == {"IMG_0001.jpg", "IMG_0002.jpg",
+                                                          "C0001.MP4"}
+    review_page.view_mode.set("Photos")
+    review_page._set_view_mode("Photos")
+    assert {c.name for _b, c in review_page._clip_btns} == {"IMG_0001.jpg", "IMG_0002.jpg"}
+    review_page._select_clip(folder / "IMG_0002.jpg")
+    assert review_page.current_clip.name == "IMG_0002.jpg"
+
+
+@pytest.mark.parametrize("bad", ["08", "072", "17B", "000"])
+def test_move_refuses_invalid_numbers(review_page, tmp_path, bad):
+    folder = tmp_path / "12"
+    folder.mkdir()
+    (folder / "C0001.MP4").write_bytes(b"")
+    review_page._select_folder(folder)
+    review_page._select_clip(folder / "C0001.MP4")
+    review_page.move_combo.set(bad)
+    review_page._move_clip()
+    assert (folder / "C0001.MP4").exists() and not (tmp_path / bad).exists()

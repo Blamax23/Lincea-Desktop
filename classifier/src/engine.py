@@ -79,7 +79,7 @@ def _device_label(device) -> str:
 
 from rallye_common import (VIDEO_EXTENSIONS, PHOTO_EXTENSIONS,
                            normalize_number as normalize_text, is_valid_number,
-                           load_startlist, dedupe_dest_path)
+                           load_startlist, dedupe_dest_path, media_in)
 
 NO_RESULT_FOLDER = "_SANS_RESULTAT"
 DOUBT_FOLDER = "_A_VERIFIER"
@@ -131,6 +131,21 @@ PASSAGE_MERGE_MIN_WINDOW_SEC = 4.0
 # camera fixe revisitee) - au-dela de ce delai on suppose que c'est un second
 # passage reel.
 SAME_NUMBER_MERGE_MAX_GAP_SECONDS = 30.0
+# Fragment "faible" : un numero lu sur une seule frame. Seul ce genre de
+# fragment peut etre absorbe par un passage FIABLE voisin portant un autre
+# numero (lecture parasite de la meme voiture). Au-dela, deux numeros
+# differents restent deux voitures : mieux vaut un passage en trop dans
+# _A_VERIFIER qu'une voiture perdue.
+PASSAGE_WEAK_FRAGMENT_FRAMES = 1
+# Scission d'un passage (voitures qui se suivent sans trou de detection) :
+# un second numero n'est detache que s'il est lu sur au moins N frames, sur
+# une plage de temps DISJOINTE de celle du numero gagnant (un sponsor, lui,
+# est lu en meme temps que le vrai numero -> plages qui se chevauchent).
+PASSAGE_SPLIT_MIN_FRAMES = 3
+# Video avec UN seul passage : copiee entiere, sauf si elle contient beaucoup
+# d'images hors passage (camera fixe de 2 h avec une voiture) -> on decoupe
+# alors un clip, comme pour plusieurs passages.
+SINGLE_PASSAGE_WHOLE_VIDEO_SLACK_SEC = 120.0
 # Early-accept : on arrete l'OCR d'un passage des qu'un numero est sur. Criteres
 # stricts pour ne court-circuiter QUE les cas evidents (les ambigus continuent).
 EARLY_ACCEPT_MIN_CANDIDATES = 5     # nb mini de crops lus avant d'autoriser l'arret
@@ -372,10 +387,39 @@ def _pool_candidates(passage_candidates, cfg, debug=False):
 
     pooled.sort(key=lambda c: (c["frame_index"], -c["yolo_conf"]))
     limit = 60 if debug else cfg["top_k_candidates"]
-    if len(pooled) <= limit:
-        return pooled
-    step = len(pooled) / limit
-    return [pooled[min(int(i * step), len(pooled) - 1)] for i in range(limit)]
+    if len(pooled) > limit:
+        step = len(pooled) / limit
+        pooled = [pooled[min(int(i * step), len(pooled) - 1)] for i in range(limit)]
+    if cfg.get("early_accept"):
+        # L'arret anticipe coupe la lecture apres quelques crops : dans l'ordre
+        # chronologique, il ne verrait que le DEBUT du passage (et raterait une
+        # 2e voiture collee a la 1re). Ordre "grossier -> fin" : tout prefixe
+        # de la liste couvre deja toute la duree du passage.
+        pooled = [pooled[i] for i in _coarse_to_fine_order(len(pooled))]
+    return pooled
+
+
+def _coarse_to_fine_order(n):
+    """Indices 0..n-1 : bornes, milieu, quarts, huitiemes... (sans doublon)."""
+    if n <= 2:
+        return list(range(n))
+    order, seen = [], set()
+    queue = [(0, n - 1)]
+    for i in (0, n - 1):
+        order.append(i)
+        seen.add(i)
+    while queue:
+        lo, hi = queue.pop(0)
+        mid = (lo + hi) // 2
+        if mid not in seen:
+            order.append(mid)
+            seen.add(mid)
+        if mid - lo > 1:
+            queue.append((lo, mid))
+        if hi - mid > 1:
+            queue.append((mid, hi))
+    order.extend(i for i in range(n) if i not in seen)
+    return order
 
 
 def _score_number(stat, startlist):
@@ -528,32 +572,161 @@ def save_full_frame(video_path, frame_index, out_path) -> bool:
     return False
 
 
-def _process_passage(passage_candidates, passage_idx, fps, base_name, output_path, ocr, startlist, cfg, tmp_path, debug=False):
-    if not passage_candidates:
-        return None
+# ── Suivi de la voiture (meme voiture ou voiture suivante ?) ──────────────────
+# Deux lectures differentes d'un meme passage (soleil sur le pare-brise, reflet,
+# numero en partie cache, flou...) ressemblent a deux voitures qui se suivent :
+# deux numeros, a des moments differents. Ce qui les distingue, c'est la
+# TRAJECTOIRE de la zone detectee : une meme voiture se deplace de facon
+# continue (position previsible, taille qui evolue doucement), alors qu'une
+# voiture suivante fait "sauter" la zone (elle reapparait a l'entree du champ,
+# plus petite, loin d'ou la precedente devait etre).
+TRACK_FIRST_STEP_DIAG = 2.5   # 1er pas (vitesse inconnue) : ecart max, en diagonales de zone
+TRACK_MAX_ERROR_DIAG = 1.2    # ecart max a la position predite par la vitesse
+TRACK_MAX_SIZE_RATIO = 1.8    # variation de surface max entre deux images suivies
 
-    start_frame = min(c["frame_index"] for c in passage_candidates)
-    end_frame = max(c["frame_index"] for c in passage_candidates)
-    start_sec = start_frame / fps if fps else 0.0
-    end_sec = end_frame / fps if fps else 0.0
-    timecode = format_timecode(start_sec)
+
+def _box_geom(bbox):
+    x1, y1, x2, y2 = bbox
+    w, h = max(1, x2 - x1), max(1, y2 - y1)
+    return (x1 + x2) / 2, (y1 + y2) / 2, (w * w + h * h) ** 0.5, w * h
+
+
+def _build_track(candidates):
+    """Suit la zone du numero image par image : [(frame_index, bbox)].
+    A chaque image, garde la zone la plus proche (position ET taille) de la
+    precedente, pour ne pas sauter sur un sponsor detecte a cote."""
+    by_frame = {}
+    for c in candidates:
+        if c.get("bbox"):
+            by_frame.setdefault(c["frame_index"], []).append(c)
+    track = []
+    for frame in sorted(by_frame):
+        boxes = by_frame[frame]
+        if not track:
+            best = max(boxes, key=lambda c: (c["yolo_conf"], c["area"]))
+        else:
+            px, py, pdiag, parea = _box_geom(track[-1][1])
+
+            def cost(c):
+                cx, cy, _d, area = _box_geom(c["bbox"])
+                dist = ((cx - px) ** 2 + (cy - py) ** 2) ** 0.5 / pdiag
+                return dist + abs(area / parea - 1)
+            best = min(boxes, key=cost)
+        track.append((frame, list(best["bbox"])))
+    return track
+
+
+def _track_step_ok(before, prev, cur):
+    """La zone `cur` est-elle la suite de `prev` (meme voiture) ? `before`
+    (point precedent, ou None) sert a estimer la vitesse."""
+    (f1, b1), (f2, b2) = prev, cur
+    x1, y1, d1, a1 = _box_geom(b1)
+    x2, y2, d2, a2 = _box_geom(b2)
+    if max(a1, a2) / min(a1, a2) > TRACK_MAX_SIZE_RATIO:
+        return False
+    if before is not None and f1 > before[0]:
+        x0, y0, _d0, _a0 = _box_geom(before[1])
+        vx, vy = (x1 - x0) / (f1 - before[0]), (y1 - y0) / (f1 - before[0])
+        px, py, tol = x1 + vx * (f2 - f1), y1 + vy * (f2 - f1), TRACK_MAX_ERROR_DIAG
+    else:
+        px, py, tol = x1, y1, TRACK_FIRST_STEP_DIAG
+    return ((x2 - px) ** 2 + (y2 - py) ** 2) ** 0.5 / max(d1, d2) <= tol
+
+
+def _track_continuous(track, frame_from, frame_to):
+    """Vrai si la zone suivie avance sans saut de frame_from a frame_to.
+    Faux s'il n'y a pas de quoi juger (pas de zones) : on reste prudent."""
+    idx = [i for i, (f, _b) in enumerate(track) if frame_from <= f <= frame_to]
+    if len(idx) < 2:
+        return False
+    for i in range(idx[0] + 1, idx[-1] + 1):
+        before = track[i - 2] if i >= 2 else None
+        if not _track_step_ok(before, track[i - 1], track[i]):
+            return False
+    return True
+
+
+def _tracks_join(track_a, track_b):
+    """Vrai si track_b (plus tard) prolonge track_a sans saut : meme voiture
+    perdue un instant par la detection (eblouissement, obstacle...)."""
+    if not track_a or not track_b:
+        return False
+    before = track_a[-2] if len(track_a) >= 2 else None
+    return _track_step_ok(before, track_a[-1], track_b[0])
+
+
+def _group_same_car(numbers, track, score_of):
+    """Regroupe les numeros consecutifs (issus de _split_numbers) entre
+    lesquels la voiture suivie n'a fait AUCUN saut : c'est la meme voiture,
+    lue differemment. Chaque groupe garde le numero au meilleur score.
+
+    Renvoie [(numero, (frame_min, frame_max), [numeros_ecartes])]."""
+    groups = [[numbers[0]]]
+    for prev, cur in zip(numbers, numbers[1:]):
+        if _track_continuous(track, prev[1][1], cur[1][0]):
+            groups[-1].append(cur)
+        else:
+            groups.append([cur])
+    out = []
+    for g in groups:
+        best = max(g, key=lambda n: score_of(n[0]))[0]
+        span = (min(n[1][0] for n in g), max(n[1][1] for n in g))
+        out.append((best, span, [n[0] for n in g if n[0] != best]))
+    return out
+
+
+def _split_numbers(winner, ranked, number_stats, min_frames=PASSAGE_SPLIT_MIN_FRAMES):
+    """Numeros d'un meme passage qui correspondent a des voitures DIFFERENTES.
+
+    Un passage = une suite de detections sans trou > "ecart entre passages".
+    Deux voitures qui se suivent de pres tombent donc dans le meme passage, et
+    le vote n'en garderait qu'une. Ici, un numero concurrent est detache s'il
+    est bien lu (format valide ou liste des engages, >= min_frames frames) et
+    que TOUTES ses lectures sont sur une plage de temps disjointe de celles
+    des numeros deja retenus. Un sponsor ou une lecture parasite de la meme
+    voiture est lu en meme temps que le vrai numero -> plages qui se
+    chevauchent -> pas de scission.
+
+    Renvoie [(numero, (frame_min, frame_max))] tries dans le temps ; toujours
+    au moins le gagnant."""
+    def span(number):
+        frames = number_stats[number]["frames"]
+        return min(frames), max(frames)
+
+    kept = [(winner["text"], span(winner["text"]))]
+    for entry in ranked:
+        number = entry["text"]
+        if number == winner["text"] or entry["distinct_frames"] < min_frames:
+            continue
+        if not (is_valid_number(number) or entry["in_startlist"]):
+            continue
+        lo, hi = span(number)
+        if all(hi < k_lo or lo > k_hi for _n, (k_lo, k_hi) in kept):
+            kept.append((number, (lo, hi)))
+    return sorted(kept, key=lambda k: k[1][0])
+
+
+def _process_passage(passage_candidates, fps, ocr, startlist, cfg, tmp_path, debug=False):
+    """Decide le(s) numero(s) d'un passage. Renvoie une LISTE de resumes
+    (plusieurs si le passage contient des voitures qui se suivent, voir
+    _split_numbers) ; l'appelant attribue passage_index et file_stem."""
+    if not passage_candidates:
+        return []
+
+    def time_fields(cands):
+        start_sec = min(c["frame_index"] for c in cands) / fps if fps else 0.0
+        end_sec = max(c["frame_index"] for c in cands) / fps if fps else 0.0
+        return {"start_sec": round(start_sec, 3), "end_sec": round(end_sec, 3),
+                "timecode": format_timecode(start_sec), "detected_number": None}
 
     winner, number_stats, ocr_log, ranked = _decide_passage(
         passage_candidates, ocr, startlist, cfg, tmp_path, debug=debug)
 
-    summary = {
-        "passage_index": passage_idx,
-        "start_sec": round(start_sec, 3),
-        "end_sec": round(end_sec, 3),
-        "timecode": timecode,
-        "file_stem": f"{base_name}_p{passage_idx:02d}_{timecode}",
-        "detected_number": None,
-    }
+    summary = time_fields(passage_candidates)
 
     if debug:
         summary["debug"] = {
-            "passage_index": passage_idx,
-            "timecode": timecode,
+            "timecode": summary["timecode"],
             "winner": winner,
             "ranked": ranked,
             "candidates": [
@@ -574,36 +747,72 @@ def _process_passage(passage_candidates, passage_idx, fps, base_name, output_pat
 
     # Un vrai numero de rallye contient au moins un chiffre et respecte le format
     # (^\d{1,3}[A-Z]?$). Si le meilleur candidat est du bruit OCR ("CJU", "M", "RR",
-    # "L"...), on ne cree pas de dossier bidon : le passage est traite comme illisible
-    # (sauf s'il figure dans la liste de depart, qui fait autorite).
-    if winner is not None and not (is_valid_number(winner["text"]) or winner["in_startlist"]):
-        winner = None
+    # "L"...), on ne cree pas de dossier bidon : on prend le meilleur candidat
+    # VALIDE derriere lui (le bruit ne doit pas masquer une vraie lecture), et
+    # s'il n'y en a aucun le passage est illisible. La liste de depart fait
+    # autorite sur le format.
+    winner = next((e for e in ranked if is_valid_number(e["text"]) or e["in_startlist"]), None)
 
     if winner is None:
         # YOLO a vu quelque chose mais l'OCR est illisible. On N'ECRIT RIEN ici :
         # la decision (absorber dans un passage voisin, ou creer une entree
-        # _ILLISIBLE) se prend APRES fusion, dans la boucle principale.
-        best = max(passage_candidates, key=lambda c: c["sharpness"] * c["yolo_conf"], default=None)
-        if best is not None:
-            summary["illegible"] = True
-            summary["crop_img"] = best["crop"]
-            summary["best_frame_index"] = best["frame_index"]
-        return summary
+        # _ILLISIBLE) se prend APRES fusion, dans _store_video.
+        best = max(passage_candidates, key=lambda c: c["sharpness"] * c["yolo_conf"])
+        summary["illegible"] = True
+        summary["crop_img"] = best["crop"]
+        summary["best_frame_index"] = best["frame_index"]
+        return [summary]
 
-    stat = number_stats[winner["text"]]
-    result = winner["text"]
-    reliable = (winner["distinct_frames"] >= cfg["min_distinct_frames"]) or winner["in_startlist"]
-    # Pas d'ecriture ici : on garde le crop, le dossier est cree apres fusion.
-    summary.update({
-        "detected_number": result,
-        "reliable": reliable,
-        "distinct_frames": winner["distinct_frames"],
-        "avg_conf": winner["avg_conf"],
-        "in_startlist": winner["in_startlist"],
-        "crop_img": stat["crop"],
-        "best_frame_index": stat.get("crop_frame_index"),
-    })
-    return summary
+    entries = {e["text"]: e for e in ranked}
+
+    def number_fields(number, cands, absorbed=()):
+        entry, stat = entries[number], number_stats[number]
+        reliable = (entry["distinct_frames"] >= cfg["min_distinct_frames"]) or entry["in_startlist"]
+        # Pas d'ecriture ici : on garde le crop, le dossier est cree apres fusion.
+        return {
+            "detected_number": number,
+            "reliable": reliable,
+            "distinct_frames": entry["distinct_frames"],
+            "avg_conf": entry["avg_conf"],
+            "in_startlist": entry["in_startlist"],
+            "final_score": entry["final_score"],
+            "crop_img": stat["crop"],
+            "best_frame_index": stat.get("crop_frame_index"),
+            # Trajectoire de la zone : sert a recoller, apres coup, un passage
+            # coupe en deux par une perte de detection (voir _merge_target).
+            "track": _build_track(cands),
+            "absorbed": list(absorbed),
+        }
+
+    numbers = (_split_numbers(winner, ranked, number_stats)
+               if cfg.get("split_passages") and len(ranked) > 1 else [(winner["text"], None)])
+    groups = [(winner["text"], None, [])]
+    if len(numbers) > 1:
+        # Un numero lu a un autre moment n'est une AUTRE voiture que si la zone
+        # suivie a "saute" entre les deux ; sinon c'est une mauvaise lecture de
+        # la meme voiture (soleil, reflet...) -> on garde la meilleure.
+        groups = _group_same_car(numbers, _build_track(passage_candidates),
+                                 lambda n: entries[n]["final_score"])
+    if len(groups) == 1:
+        number, _span, absorbed = groups[0]
+        summary.update(number_fields(number, passage_candidates, absorbed))
+        return [summary]
+
+    # Plusieurs voitures : on coupe entre les plages de lecture de deux
+    # voitures consecutives, et chaque morceau garde ses propres candidats.
+    cuts = [(a_hi + b_lo) / 2 for (_a, (_alo, a_hi), _x), (_b, (b_lo, _bhi), _y)
+            in zip(groups, groups[1:])]
+    summaries = []
+    for i, (number, _span, absorbed) in enumerate(groups):
+        lo = cuts[i - 1] if i > 0 else float("-inf")
+        hi = cuts[i] if i < len(cuts) else float("inf")
+        part = [c for c in passage_candidates if lo < c["frame_index"] <= hi]
+        sub = time_fields(part)
+        sub.update(number_fields(number, part, absorbed))
+        summaries.append(sub)
+    if debug:
+        summaries[0]["debug"] = summary["debug"]
+    return summaries
 
 
 # ── Reprise (checkpoint) & recap CSV ───────────────────────────────────────────
@@ -686,10 +895,8 @@ def export_recap_from_folder(output_dir) -> Optional[str]:
 
     special = {NO_RESULT_FOLDER, DOUBT_FOLDER, "_DEBUG"}
 
-    def media_files(folder: Path):
-        for f in sorted(folder.iterdir()):
-            if f.is_file() and f.suffix.lower() in VIDEO_EXTENSIONS:
-                yield f
+    # Videos ET photos (sans les crops/frames generes par le moteur).
+    media_files = media_in
 
     rows = []
     # 1) Dossiers de numeros FIABLES (au premier niveau).
@@ -753,14 +960,14 @@ def _load_yolo_and_ocr(model_file, ocr_choice, recognition_only, cfg, emit):
         # Un modèle compilé gère lui-même sa précision/device.
         yolo_half = False
         yolo_device = None
-        emit("info", message=f"⚡ Modèle accéléré : {exported.name} "
+        emit("info", message=f"Modèle accéléré : {exported.name} "
                              f"(imgsz {yolo_imgsz_override}) — précision identique, beaucoup plus rapide")
     else:
         model = YOLO(str(model_file))
         emit("info", message=f"YOLO tourne sur : {_device_label(yolo_device)}"
                              + (" (FP16)" if yolo_half else ""))
     if (not use_exported) and yolo_device == "cpu":
-        emit("info", message="⚠️ CPU détecté : la haute résolution sera lente. "
+        emit("info", message="Attention, CPU détecté : la haute résolution sera lente. "
                              "GPU NVIDIA + torch CUDA = 10-50x plus rapide (voir doc).")
     # kwargs d'inference YOLO : on ne passe 'device'/'half' que s'ils servent
     # (half est deprecie cote ultralytics et logge un warning a chaque appel
@@ -799,46 +1006,75 @@ def _load_yolo_and_ocr(model_file, ocr_choice, recognition_only, cfg, emit):
     return model, infer_kwargs, ocr, yolo_imgsz_override
 
 
+def _merge_target(prev, p):
+    """Si prev et p (proches dans le temps) sont la MEME voiture, renvoie le
+    fragment a garder ; sinon None.
+
+    - au moins un illisible : fragment de la voiture lisible voisine ;
+    - meme numero : meme voiture coupee par une occlusion ;
+    - numeros differents mais la zone suivie continue sans saut d'un fragment
+      a l'autre : meme voiture perdue un instant (eblouissement) et relue
+      differemment -> on garde la meilleure lecture ;
+    - sinon deux voitures, SAUF si l'un est un fragment faible (lu sur une
+      seule frame, non fiable) a cote d'un passage fiable -> lecture parasite,
+      absorbee par le fiable."""
+    a, b = prev.get("detected_number"), p.get("detected_number")
+    if not a or not b or a == b:
+        rank = lambda x: (bool(x.get("detected_number")), bool(x.get("reliable")),
+                          x.get("distinct_frames", 0))
+        return prev if rank(prev) >= rank(p) else p
+    if _tracks_join(prev.get("track"), p.get("track")):
+        return prev if prev.get("final_score", 0) >= p.get("final_score", 0) else p
+
+    def weak(x):
+        return (not x.get("reliable")
+                and x.get("distinct_frames", 0) <= PASSAGE_WEAK_FRAGMENT_FRAMES)
+    if prev.get("reliable") and weak(p):
+        return prev
+    if p.get("reliable") and weak(prev):
+        return p
+    return None
+
+
 def _merge_passages(passages, passage_gap_seconds):
     """Fusionne les passages adjacents dans le temps qui sont probablement le
-    meme vehicule scinde (breve perte de detection) : reunit les morceaux
-    lisibles ET illisibles proches, mais ne fusionne JAMAIS deux passages
-    fiables entre eux SAUF s'ils portent le MEME numero (= tres probablement
-    la meme voiture, coupee par une occlusion, relue differemment de chaque
-    cote). Deux fiables avec des numeros DIFFERENTS restent toujours deux
-    voitures distinctes.
+    meme vehicule scinde (breve perte de detection) - voir _merge_target pour
+    les regles. Deux numeros differents bien lus restent toujours deux
+    voitures distinctes, qu'ils soient fiables ou non.
+
+    Le fragment garde conserve SON numero et SA fiabilite : un fragment
+    absorbe ne peut ni changer le numero, ni rendre "fiable" un numero
+    douteux (seules les frames d'un MEME numero s'additionnent).
 
     Extrait de run_basic_pipeline pour etre testable isolement (pas d'IO,
     pas de dependance a cv2/YOLO/OCR - juste des dicts) ; voir test_passage_merge.py."""
     all_passages = sorted(passages, key=lambda p: p["start_sec"])
-
-    def _keyrank(p):
-        return (1 if p.get("detected_number") else 0, p.get("distinct_frames", 0))
-
     merge_window = max(passage_gap_seconds * PASSAGE_MERGE_GAP_MULTIPLIER,
                        PASSAGE_MERGE_MIN_WINDOW_SEC)
     fused = []
     for p in all_passages:
-        if not fused:
+        prev = fused[-1] if fused else None
+        keep = None
+        if prev is not None and p["start_sec"] - prev["end_sec"] <= merge_window:
+            keep = _merge_target(prev, p)
+        if keep is None:
             fused.append(p)
             continue
-        prev = fused[-1]
-        gap = p["start_sec"] - prev["end_sec"]
-        both_reliable = prev.get("reliable", False) and p.get("reliable", False)
-        prev_num, p_num = prev.get("detected_number"), p.get("detected_number")
-        same_number = bool(prev_num) and bool(p_num) and prev_num == p_num
-        blocked = both_reliable and not same_number
-        if gap <= merge_window and not blocked:
-            keep = prev if _keyrank(prev) >= _keyrank(p) else p
-            keep["start_sec"] = min(prev["start_sec"], p["start_sec"])
-            keep["end_sec"] = max(prev["end_sec"], p["end_sec"])
-            keep["reliable"] = prev.get("reliable", False) or p.get("reliable", False)
-            if keep.get("detected_number"):
-                keep["distinct_frames"] = (prev.get("distinct_frames", 0)
-                                           + p.get("distinct_frames", 0))
-            fused[-1] = keep
-        else:
-            fused.append(p)
+        other = p if keep is prev else prev
+        same_number = (keep.get("detected_number")
+                       and keep.get("detected_number") == other.get("detected_number"))
+        if other.get("detected_number") and not same_number:
+            keep["absorbed"] = (keep.get("absorbed", []) + [other["detected_number"]]
+                                + other.get("absorbed", []))
+        if keep.get("track") or other.get("track"):
+            # Trajectoire prolongee : permet d'enchainer plusieurs coupures.
+            keep["track"] = sorted((keep.get("track") or []) + (other.get("track") or []))
+        if same_number:
+            keep["distinct_frames"] = keep.get("distinct_frames", 0) + other.get("distinct_frames", 0)
+            keep["reliable"] = bool(keep.get("reliable") or other.get("reliable"))
+        keep["start_sec"] = min(prev["start_sec"], p["start_sec"])
+        keep["end_sec"] = max(prev["end_sec"], p["end_sec"])
+        fused[-1] = keep
     return fused
 
 
@@ -898,7 +1134,11 @@ class _Run:
         self.on_event = on_event
         self.started = perf_counter()
         self.summary = {
-            "total": 0, "success": 0, "no_ocr": 0, "errors": 0, "passages_total": 0,
+            # success = medias ranges sous au moins un numero, dont `doubt` ont
+            # encore un numero douteux (_A_VERIFIER) ; no_ocr = illisibles +
+            # sans resultat.
+            "total": 0, "success": 0, "doubt": 0, "no_ocr": 0, "errors": 0,
+            "passages_total": 0,
             # Medias reellement analyses (hors reprise) : base de l'estimation de temps.
             "processed": 0,
             "stopped": False, "elapsed_seconds": 0.0,
@@ -928,7 +1168,7 @@ class _Run:
         # Sortie = ancetre de l'entree : l'exclusion filtrerait TOUT sans le dire.
         if output_resolved in input_resolved.parents or output_resolved == input_resolved:
             self.emit("info", message=(
-                f"⚠️ Le dossier de sortie contient (ou est) le dossier d'entrée -> "
+                f"Attention : le dossier de sortie contient (ou est) le dossier d'entrée -> "
                 f"aucune {self.label} ne peut être trouvée. Choisis un dossier de sortie "
                 f"SÉPARÉ, qui n'est ni parent ni ancêtre du dossier d'entrée."))
         files = sorted(
@@ -960,11 +1200,20 @@ class _Run:
             return True
         return False
 
+    @staticmethod
+    def _has_doubt(status, passages_info) -> bool:
+        """Media classe mais avec au moins un numero douteux ou une voiture
+        illisible -> il reste quelque chose a verifier a la main."""
+        return status == "success" and any(
+            not p.get("number") or not p.get("reliable") for p in passages_info)
+
     def _count(self, status, passages_info):
         s = self.summary
         if status == "success":
             s["success"] += 1
             s["passages_total"] += sum(1 for p in passages_info if p.get("number"))
+            if self._has_doubt(status, passages_info):
+                s["doubt"] += 1
         elif status in ("illegible", "no_ocr"):
             s["no_ocr"] += 1
         elif status == "error":
@@ -981,7 +1230,8 @@ class _Run:
         numbers = ", ".join(p["number"] for p in passages_info if p.get("number")) or None
         self.emit("video_done", index=index, total=self.summary["total"],
                   video_name=media_file.name, status=status, number=numbers,
-                  passages=len(passages_info), elapsed="déjà fait", skipped=True)
+                  passages=len(passages_info), elapsed="déjà fait", skipped=True,
+                  doubt=self._has_doubt(status, passages_info))
         return True
 
     def error(self, index, media_file, message):
@@ -997,7 +1247,8 @@ class _Run:
         elapsed = perf_counter() - started
         self.emit("video_done", index=index, total=self.summary["total"],
                   video_name=media_file.name, status=status, number=number,
-                  passages=n_passages, elapsed=format_elapsed(elapsed))
+                  passages=n_passages, elapsed=format_elapsed(elapsed),
+                  doubt=self._has_doubt(status, passages_info))
         self.done_map[self.rel(media_file)] = {
             "status": status,
             "passages": passages_info,
@@ -1107,20 +1358,16 @@ def _analyze_video(run, video_file, base_name, det, sampling, stop_event, debug)
         if not current:
             return
         if len({c["frame_index"] for c in current}) >= sampling["min_passage_frames"]:
-            state["idx"] += 1
-            summ = _process_passage(list(current), state["idx"], fps, base_name, run.output_path,
-                                    det["ocr"], det["startlist"], det["cfg"], tmp_path,
-                                    debug=debug)
-            if summ is not None:
+            for summ in _process_passage(list(current), fps, det["ocr"], det["startlist"],
+                                         det["cfg"], tmp_path, debug=debug):
+                state["idx"] += 1
+                summ["passage_index"] = state["idx"]
+                summ["file_stem"] = f"{base_name}_p{state['idx']:02d}_{summ['timecode']}"
                 passages.append(summ)
                 if debug and "debug" in summ:
+                    summ["debug"]["passage_index"] = state["idx"]
                     video_debug["passages"].append(summ["debug"])
                     write_debug()  # incremental : survit a un arret en cours de route
-                if summ.get("detected_number") or summ.get("illegible"):
-                    run.emit("passage_done", video_name=video_file.name,
-                             passage_index=summ["passage_index"],
-                             number=summ.get("detected_number") or "illisible",
-                             timecode=summ["timecode"], reliable=summ.get("reliable", False))
         current.clear()
 
     frame_index = 0
@@ -1183,14 +1430,29 @@ def _store_video(run, video_file, base_name, passages, duration, out):
     # dont certains illisibles ("50"->illisible->"103") : voir _merge_passages().
     fused = _merge_passages(passages, out["gap_seconds"])
     detected = [p for p in fused if p.get("detected_number")]
-    illegible = [p for p in fused if p.get("illegible")]
+    illegible = [p for p in fused if not p.get("detected_number") and p.get("illegible")]
     # Occlusions plus longues que la fenetre standard, bornees dans le temps.
     if len(detected) > 1:
         detected = _merge_distant_same_number(detected)
+    # Tous les passages retenus, lisibles OU NON : une voiture illisible dans
+    # une video qui en contient d'autres ne doit pas disparaitre du resultat.
+    targets = sorted(detected + illegible, key=lambda p: p["start_sec"])
 
-    for p in detected:
-        number = p["detected_number"]
-        folder = run.output_path / (number if p.get("reliable") else os.path.join(DOUBT_FOLDER, number))
+    if not targets:
+        if out["video_output"]:
+            _transfer(video_file, run.no_result_dir / video_file.name, out["move"])
+        return "no_ocr", [], None, 0
+
+    for p in targets:
+        number = p.get("detected_number")
+        if number is None:
+            # Voiture vue, numero illisible : dossier au nom de la video
+            # (_A_VERIFIER/_ILLISIBLE/<nom_video>/).
+            folder = run.output_path / DOUBT_FOLDER / "_ILLISIBLE" / base_name
+        elif p.get("reliable"):
+            folder = run.output_path / number
+        else:
+            folder = run.output_path / DOUBT_FOLDER / number
         folder.mkdir(parents=True, exist_ok=True)
         if p.get("crop_img") is not None:
             cv2.imwrite(str(folder / f"{p['file_stem']}.jpg"), p["crop_img"])
@@ -1198,49 +1460,294 @@ def _store_video(run, video_file, base_name, passages, duration, out):
         save_full_frame(video_file, p.get("best_frame_index"), folder / f"{p['file_stem']}_full.jpg")
         p["folder_path"] = str(folder)
 
-    if detected:
-        if out["video_output"]:
-            if len(detected) == 1:
-                p = detected[0]
-                p["video_output"] = str(_transfer(
-                    video_file, Path(p["folder_path"]) / video_file.name, out["move"]))
-            else:
-                for p in detected:
-                    start = max(0.0, p["start_sec"] - out["margin"])
-                    end = p["end_sec"] + out["margin"]
-                    if duration:
-                        end = min(end, duration)
-                    clip_path = os.path.join(p["folder_path"], f"{p['file_stem']}{video_file.suffix}")
-                    if out["has_ffmpeg"] and extract_clip(str(video_file), start, max(0.1, end - start), clip_path):
-                        p["video_output"] = clip_path
-                    else:
-                        p["video_output"] = str(_transfer(
-                            video_file, Path(p["folder_path"]) / video_file.name, move=False))
-                if out["move"]:
-                    # Chaque passage a son propre clip : supprimer l'original
-                    # effacerait les images hors passages -> on le conserve.
-                    run.emit("info", message=f"{video_file.name} : {len(detected)} passages découpés "
-                                             f"en clips, original conservé dans l'entrée.")
-        records = [_passage_record(p, p["folder_path"], p.get("video_output")) for p in detected]
-        numbers = ", ".join(p["detected_number"] for p in detected)
-        return "success", records, numbers, len(detected)
+    if out["video_output"]:
+        def clip_window(p):
+            start = max(0.0, p["start_sec"] - out["margin"])
+            end = p["end_sec"] + out["margin"]
+            return start, (min(end, duration) if duration else end)
 
-    if illegible:
-        # Voiture vue, numero illisible : crops + video dans un dossier au nom
-        # de la video (_A_VERIFIER/_ILLISIBLE/<nom_video>/).
+        whole = len(targets) == 1
+        if whole and out["multi_passage"] and duration:
+            start, end = clip_window(targets[0])
+            whole = duration - (end - start) <= SINGLE_PASSAGE_WHOLE_VIDEO_SLACK_SEC
+        if whole:
+            p = targets[0]
+            p["video_output"] = str(_transfer(
+                video_file, Path(p["folder_path"]) / video_file.name, out["move"]))
+        else:
+            for p in targets:
+                start, end = clip_window(p)
+                clip_path = os.path.join(p["folder_path"], f"{p['file_stem']}{video_file.suffix}")
+                if out["has_ffmpeg"] and extract_clip(str(video_file), start, max(0.1, end - start), clip_path):
+                    p["video_output"] = clip_path
+                else:
+                    p["video_output"] = str(_transfer(
+                        video_file, Path(p["folder_path"]) / video_file.name, move=False))
+            if out["move"]:
+                # Chaque passage a son propre clip : supprimer l'original
+                # effacerait les images hors passages -> on le conserve.
+                run.emit("info", message=f"{video_file.name} : {len(targets)} passage(s) découpé(s) "
+                                         f"en clips, original conservé dans l'entrée.")
+
+    for p in targets:
+        run.emit("passage_done", video_name=video_file.name,
+                 passage_index=p["passage_index"],
+                 number=p.get("detected_number") or "illisible",
+                 timecode=p["timecode"], reliable=bool(p.get("reliable")),
+                 absorbed=sorted(set(p.get("absorbed") or []) - {p.get("detected_number")}))
+    records = [_passage_record(p, p["folder_path"], p.get("video_output")) for p in targets]
+    if detected:
+        numbers = ", ".join(p["detected_number"] for p in detected)
+        return "success", records, numbers, len(targets)
+    return "illegible", records, "illisible", len(targets)
+
+
+# ── Pipeline PHOTOS ─────────────────────────────────────────────────────────────
+# Une photo = UNE SEULE image : le vote multi-frames de la video (numero vu
+# sur N frames distinctes) n'a pas de sens ici - applique tel quel, il
+# envoyait quasiment toutes les photos dans _A_VERIFIER (1 frame < 2 frames
+# mini, et une confiance MOYENNE sur toutes les variantes d'image, tiree vers
+# le bas par les variantes binarisees).
+#
+# A la place, chaque zone detectee par YOLO est lue avec plusieurs variantes
+# d'image (gris, contraste, seuils...) et la fiabilite repose sur :
+#   - l'ACCORD entre variantes (2 pretraitements differents lisent la meme
+#     chose = lecture solide), ou une seule lecture tres nette ;
+#   - l'absence d'hesitation (aucun autre numero valide lu aussi souvent sur
+#     la meme zone, ex. 13 / 18) ;
+#   - la liste des engages quand elle est fournie (elle fait autorite, et un
+#     numero hors liste reste douteux).
+# Une photo peut montrer plusieurs voitures : chaque numero FIABLE lu sur une
+# zone differente recoit sa copie de la photo.
+PHOTO_MAX_BOXES = 6             # zones YOLO lues au plus par photo (les plus sures)
+PHOTO_SURE_CONF = 0.90          # une lecture a ce niveau suffit seule...
+PHOTO_AGREE_CONF = 0.70         # ...sinon >= 2 variantes d'accord, meilleure >= ce seuil
+PHOTO_AGREE_MIN_VARIANTS = 2
+
+
+def _read_photo_boxes(candidates, ocr, startlist, cfg, tmp_path):
+    """Lit chaque zone YOLO de la photo avec toutes les variantes d'image.
+    Renvoie [{"candidate", "reads": {numero: {"variants": set, "best": float}}}]."""
+    boxes = sorted(candidates, key=lambda c: (c["yolo_conf"], c["area"]), reverse=True)
+    out = []
+    for cand in boxes[:PHOTO_MAX_BOXES]:
+        reads = {}
+        for variant_name, variant_image in build_ocr_variants(
+                cand["crop"], fast=cfg.get("fast_variants", False)):
+            ok, buffer = cv2.imencode(".jpg", variant_image)
+            if not ok:
+                continue
+            with open(tmp_path, "wb") as f:
+                f.write(buffer.tobytes())
+            for raw_text, score in _run_ocr(ocr, cfg, tmp_path):
+                number, conf = normalize_text(raw_text), float(score)
+                if not number or conf < cfg["ocr_min_confidence"]:
+                    continue
+                if startlist and cfg["startlist_strict"] and number not in startlist:
+                    continue
+                r = reads.setdefault(number, {"variants": set(), "best": 0.0})
+                r["variants"].add(variant_name)
+                r["best"] = max(r["best"], conf)
+        out.append({"candidate": cand, "reads": reads})
+    return out
+
+
+def _photo_verdict(boxes, startlist):
+    """Decision (sans IO) a partir des lectures de _read_photo_boxes.
+
+    Renvoie la liste des numeros a retenir, du plus sur au moins sur :
+    [{"number", "reliable", "crop", "agree", "best_conf", "in_startlist"}].
+    Vide = photo illisible. Seul le 1er peut etre douteux : un numero
+    secondaire (2e voiture) n'est garde que s'il est fiable, pour ne pas
+    dupliquer la photo sur des lectures parasites."""
+    per_number = {}
+    for box in boxes:
+        valid = {n: r for n, r in box["reads"].items()
+                 if is_valid_number(n) or (startlist and n in startlist)}
+        if not valid:
+            continue
+        # Numero de la zone : le plus d'accord entre variantes, puis la liste
+        # des engages, puis la meilleure confiance.
+        ranked = sorted(valid.items(), key=lambda kv: (
+            len(kv[1]["variants"]), bool(startlist and kv[0] in startlist), kv[1]["best"]),
+            reverse=True)
+        number, read = ranked[0]
+        agree, best = len(read["variants"]), read["best"]
+        in_startlist = bool(startlist) and number in startlist
+        hesitant = any(len(r["variants"]) >= agree for _n, r in ranked[1:])
+        if startlist:
+            reliable = in_startlist and not hesitant
+        else:
+            reliable = not hesitant and (
+                best >= PHOTO_SURE_CONF
+                or (agree >= PHOTO_AGREE_MIN_VARIANTS and best >= PHOTO_AGREE_CONF))
+        entry = per_number.get(number)
+        score = (reliable, in_startlist, agree, best * box["candidate"]["yolo_conf"])
+        if entry is None or score > entry["_score"]:
+            n_boxes = entry["_boxes"] if entry else 0
+            per_number[number] = entry = {
+                "number": number, "reliable": reliable, "crop": box["candidate"]["crop"],
+                "agree": agree, "best_conf": round(best, 4), "in_startlist": in_startlist,
+                "_score": score, "_boxes": n_boxes,
+            }
+        entry["_boxes"] += 1
+
+    for entry in per_number.values():
+        # Meme numero lu sur 2 zones (avant + portiere) : deux lectures
+        # independantes concordantes -> fiable (hors liste des engages, qui
+        # garde le dernier mot quand elle existe).
+        if entry["_boxes"] >= 2 and (not startlist or entry["in_startlist"]):
+            entry["reliable"] = True
+    ranked = sorted(per_number.values(),
+                    key=lambda e: (e["_score"][0], e["_boxes"]) + e["_score"][1:], reverse=True)
+    kept = ranked[:1] + [e for e in ranked[1:] if e["reliable"]]
+    for e in kept:
+        e.pop("_score", None)
+        e.pop("_boxes", None)
+    return kept
+
+
+def _decide_photo(candidates, ocr, startlist, cfg, tmp_path):
+    return _photo_verdict(_read_photo_boxes(candidates, ocr, startlist, cfg, tmp_path),
+                          startlist)
+
+
+def _store_photo(run, photo_file, base_name, candidates, det, move, tmp_path):
+    """Decide le(s) numero(s) de la photo et la range. Renvoie
+    (statut, passages_memorises, numero_affiche, nb_passages)."""
+    if not candidates:
+        _transfer(photo_file, run.no_result_dir / photo_file.name, move)
+        return "no_ocr", [], None, 0
+
+    numbers = _decide_photo(candidates, det["ocr"], det["startlist"], det["cfg"], tmp_path)
+
+    if not numbers:
+        # YOLO a vu quelque chose mais l'OCR est illisible. Un sous-dossier par
+        # photo (comme en video) : gather_crops() de review_ai attend une
+        # STRUCTURE EN SOUS-DOSSIERS sous _ILLISIBLE.
+        best = max(candidates, key=lambda c: c["sharpness"] * c["yolo_conf"])
         illeg_dir = run.output_path / DOUBT_FOLDER / "_ILLISIBLE" / base_name
         illeg_dir.mkdir(parents=True, exist_ok=True)
-        for p in illegible:
-            if p.get("crop_img") is not None:
-                cv2.imwrite(str(illeg_dir / f"{p['file_stem']}.jpg"), p["crop_img"])
-            save_full_frame(video_file, p.get("best_frame_index"),
-                            illeg_dir / f"{p['file_stem']}_full.jpg")
-        _transfer(video_file, illeg_dir / video_file.name, out["move"])
-        records = [_passage_record(p, str(illeg_dir), None) for p in illegible]
-        return "illegible", records, "illisible", len(illegible)
+        dest = _transfer(photo_file, illeg_dir / photo_file.name, move)
+        cv2.imwrite(str(dest.with_name(f"{dest.stem}_crop.jpg")), best["crop"])
+        return "illegible", [{"number": None, "reliable": False, "timecode": None,
+                              "folder": str(illeg_dir), "clip": None}], "illisible", 1
 
-    _transfer(video_file, run.no_result_dir / video_file.name, out["move"])
-    return "no_ocr", [], None, 0
+    records = []
+    for i, entry in enumerate(numbers):
+        number = entry["number"]
+        folder = run.output_path / (number if entry["reliable"] else os.path.join(DOUBT_FOLDER, number))
+        folder.mkdir(parents=True, exist_ok=True)
+        # Plusieurs voitures : copies d'abord, deplacement (si demande) en dernier.
+        dest = _transfer(photo_file, folder / photo_file.name, move and i == len(numbers) - 1)
+        # Crop nomme d'apres la photo REELLEMENT ecrite (dedupliquee si besoin) :
+        # deux IMG_0001.jpg de cartes differentes ne partagent pas le meme crop.
+        if entry.get("crop") is not None:
+            cv2.imwrite(str(dest.with_name(f"{dest.stem}_crop.jpg")), entry["crop"])
+        records.append({"number": number, "reliable": entry["reliable"], "timecode": None,
+                        "folder": str(folder), "clip": str(dest)})
+    return "success", records, ", ".join(e["number"] for e in numbers), len(numbers)
+
+
+# ── Points d'entree (videos, photos, ou les deux melangees) ─────────────────────
+def _process_video(run, index, total, video_file, det, sampling, out, stop_event, debug):
+    """Analyse + range une video. Renvoie False si un arret a ete demande en
+    cours de video (rien n'est ecrit : elle sera refaite a la reprise)."""
+    started = perf_counter()
+    run.emit("video_start", index=index, total=total, video_name=video_file.name)
+    base_name = run.base_name(video_file)
+    analysis = _analyze_video(run, video_file, base_name, det, sampling, stop_event, debug)
+    if run.summary["stopped"]:
+        run.emit("stopped", message="Arret demande par l'utilisateur")
+        return False
+    if analysis is None:
+        run.error(index, video_file, "Impossible d'ouvrir la video")
+        return True
+    passages, duration = analysis
+    status, records, number, n_passages = _store_video(
+        run, video_file, base_name, passages, duration, out)
+    run.complete(index, video_file, started, status, records, number, n_passages)
+    return True
+
+
+def _process_photo(run, index, total, photo_file, det, move, tmp_path):
+    """Analyse + range une photo."""
+    started = perf_counter()
+    run.emit("video_start", index=index, total=total, video_name=photo_file.name)
+    frame = cv2.imread(str(photo_file))
+    if frame is None:
+        run.error(index, photo_file, "Image illisible")
+        return
+    try:
+        result = det["model"](frame, verbose=False, imgsz=det["imgsz"], conf=det["conf"],
+                              **det["infer_kwargs"])[0]
+    except Exception as exc:
+        log.exception("YOLO a echoue sur %s", photo_file)
+        run.error(index, photo_file, str(exc))
+        return
+    candidates = _yolo_candidates(frame, result, det["conf"], frame_index=0)
+    status, records, number, n_passages = _store_photo(
+        run, photo_file, run.base_name(photo_file), candidates, det, move, tmp_path)
+    run.complete(index, photo_file, started, status, records, number, n_passages)
+
+
+
+
+def _run_pipeline(media, input_dir, output_dir, model_path, *, frame_step, target_analyze_fps,
+                  resume, yolo_conf, yolo_imgsz, sharpness_min, min_distinct_frames,
+                  ocr_min_confidence, top_k_candidates, multi_passage, passage_gap_seconds,
+                  min_passage_distinct_frames, startlist_path, startlist_strict, video_output,
+                  video_margin_seconds, move, ocr_choice, early_accept, fast_variants,
+                  recognition_only, debug, on_event, stop_event) -> dict:
+    """Moteur commun aux videos (media="video") et aux photos (media="photo")."""
+    run = _Run(input_dir, output_dir, model_path, resume, on_event,
+               "photo" if media == "photo" else "vidéo")
+    cfg = _make_cfg(sharpness_min, min_distinct_frames, ocr_min_confidence, top_k_candidates,
+                    startlist_strict, early_accept, fast_variants, recognition_only)
+    # Multi-passages : un passage peut contenir plusieurs voitures qui se
+    # suivent sans trou de detection -> on autorise sa scission par numero.
+    cfg["split_passages"] = multi_passage
+    model, infer_kwargs, ocr, yolo_imgsz, startlist = run.load_models(
+        cfg, ocr_choice, recognition_only, startlist_path, startlist_strict, yolo_imgsz)
+    det = {"model": model, "infer_kwargs": infer_kwargs, "imgsz": yolo_imgsz, "conf": yolo_conf,
+           "ocr": ocr, "startlist": startlist, "cfg": cfg}
+
+    extensions = PHOTO_EXTENSIONS if media == "photo" else VIDEO_EXTENSIONS
+    sampling = out = None
+    if media != "photo":
+        has_ffmpeg = ffmpeg_available()
+        if video_output and not has_ffmpeg:
+            run.emit("info", message="ffmpeg absent: découpe de clips désactivée (vidéos copiées entières).")
+        target_fps = target_analyze_fps if target_analyze_fps and target_analyze_fps > 0 else 0.0
+        if target_fps:
+            run.emit("info", message=f"Échantillonnage adaptatif : ~{target_fps:g} frames "
+                                     f"analysées/seconde (frame_step calculé selon le fps de chaque vidéo)")
+        else:
+            run.emit("info", message=f"Échantillonnage fixe : 1 frame sur {max(1, frame_step)}")
+        sampling = {"frame_step": frame_step, "target_fps": target_fps,
+                    "multi_passage": multi_passage, "gap_seconds": passage_gap_seconds,
+                    "min_passage_frames": min_passage_distinct_frames}
+        out = {"video_output": video_output, "move": move, "margin": video_margin_seconds,
+               "has_ffmpeg": has_ffmpeg, "gap_seconds": passage_gap_seconds,
+               "multi_passage": multi_passage}
+
+    files = run.list_media(extensions)
+    tmp_path = _make_ocr_tmp_path()
+    try:
+        for index, media_file in enumerate(files, start=1):
+            if run.stop_requested(stop_event):
+                break
+            if run.skip_if_done(index, media_file):
+                continue
+            if media == "photo":
+                _process_photo(run, index, len(files), media_file, det, move, tmp_path)
+            elif not _process_video(run, index, len(files), media_file, det, sampling, out,
+                                    stop_event, debug):
+                break
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
+    return run.finish()
 
 
 def run_basic_pipeline(
@@ -1272,102 +1779,20 @@ def run_basic_pipeline(
     on_event: Optional[Callable[[dict], None]] = None,
     stop_event: Optional[Event] = None,
 ) -> dict:
-    run = _Run(input_dir, output_dir, model_path, resume, on_event, "vidéo")
-    cfg = _make_cfg(sharpness_min, min_distinct_frames, ocr_min_confidence, top_k_candidates,
-                    startlist_strict, early_accept, fast_variants, recognition_only)
-    model, infer_kwargs, ocr, yolo_imgsz, startlist = run.load_models(
-        cfg, ocr_choice, recognition_only, startlist_path, startlist_strict, yolo_imgsz)
-    det = {"model": model, "infer_kwargs": infer_kwargs, "imgsz": yolo_imgsz, "conf": yolo_conf,
-           "ocr": ocr, "startlist": startlist, "cfg": cfg}
-
-    has_ffmpeg = ffmpeg_available()
-    if video_output and not has_ffmpeg:
-        run.emit("info", message="ffmpeg absent: découpe de clips désactivée (vidéos copiées entières).")
-    target_fps = target_analyze_fps if target_analyze_fps and target_analyze_fps > 0 else 0.0
-    if target_fps:
-        run.emit("info", message=f"Échantillonnage adaptatif : ~{target_fps:g} frames "
-                                 f"analysées/seconde (frame_step calculé selon le fps de chaque vidéo)")
-    else:
-        run.emit("info", message=f"Échantillonnage fixe : 1 frame sur {max(1, frame_step)}")
-    sampling = {"frame_step": frame_step, "target_fps": target_fps,
-                "multi_passage": multi_passage, "gap_seconds": passage_gap_seconds,
-                "min_passage_frames": min_passage_distinct_frames}
-    out = {"video_output": video_output, "move": move_video, "margin": video_margin_seconds,
-           "has_ffmpeg": has_ffmpeg, "gap_seconds": passage_gap_seconds}
-
-    video_files = run.list_media(VIDEO_EXTENSIONS)
-    for index, video_file in enumerate(video_files, start=1):
-        if run.stop_requested(stop_event):
-            break
-        if run.skip_if_done(index, video_file):
-            continue
-
-        started = perf_counter()
-        run.emit("video_start", index=index, total=len(video_files), video_name=video_file.name)
-        base_name = run.base_name(video_file)
-        analysis = _analyze_video(run, video_file, base_name, det, sampling, stop_event, debug)
-        if run.summary["stopped"]:
-            # Rien d'ecrit ni de memorise : la video sera refaite a la reprise.
-            run.emit("stopped", message="Arret demande par l'utilisateur")
-            break
-        if analysis is None:
-            run.error(index, video_file, "Impossible d'ouvrir la video")
-            continue
-
-        passages, duration = analysis
-        status, records, number, n_passages = _store_video(
-            run, video_file, base_name, passages, duration, out)
-        run.complete(index, video_file, started, status, records, number, n_passages)
-
-    return run.finish()
-
-
-# ── Pipeline PHOTOS ─────────────────────────────────────────────────────────────
-# Une photo = UNE SEULE observation (pas de vote multi-frames possible). On
-# reutilise directement _decide_passage en lui donnant les candidats YOLO
-# trouves sur CETTE image (frame_index=0 pour tous). La fiabilite ne peut donc
-# pas se baser sur "vu sur plusieurs frames" (min_distinct_frames) : elle
-# repose sur la confiance de lecture, sauf si le numero figure sur la liste
-# des engages (qui fait alors autorite).
-PHOTO_RELIABLE_MIN_CONF = 0.80
-
-
-def _store_photo(run, photo_file, base_name, candidates, det, move, tmp_path, debug):
-    """Decide le numero de la photo et la range. Renvoie
-    (statut, passages_memorises, numero_affiche, nb_passages)."""
-    if not candidates:
-        _transfer(photo_file, run.no_result_dir / photo_file.name, move)
-        return "no_ocr", [], None, 0
-
-    winner, number_stats, _ocr_log, _ranked = _decide_passage(
-        candidates, det["ocr"], det["startlist"], det["cfg"], tmp_path, debug=debug)
-    if winner is not None and not (is_valid_number(winner["text"]) or winner["in_startlist"]):
-        winner = None
-
-    if winner is None:
-        # YOLO a vu quelque chose mais l'OCR est illisible. Un sous-dossier par
-        # photo (comme en video) : gather_crops() de review_ai attend une
-        # STRUCTURE EN SOUS-DOSSIERS sous _ILLISIBLE.
-        best = max(candidates, key=lambda c: c["sharpness"] * c["yolo_conf"])
-        illeg_dir = run.output_path / DOUBT_FOLDER / "_ILLISIBLE" / base_name
-        illeg_dir.mkdir(parents=True, exist_ok=True)
-        cv2.imwrite(str(illeg_dir / f"{base_name}_crop.jpg"), best["crop"])
-        _transfer(photo_file, illeg_dir / photo_file.name, move)
-        return "illegible", [{"number": None, "reliable": False, "timecode": None,
-                              "folder": str(illeg_dir), "clip": None}], "illisible", 1
-
-    number = winner["text"]
-    stat = number_stats[number]
-    # Pas de vote multi-frames sur une photo unique : fiabilite = confiance de
-    # lecture, ou presence sur la liste des engages (qui fait autorite).
-    reliable = winner["in_startlist"] or winner["avg_conf"] >= PHOTO_RELIABLE_MIN_CONF
-    folder = run.output_path / (number if reliable else os.path.join(DOUBT_FOLDER, number))
-    folder.mkdir(parents=True, exist_ok=True)
-    if stat.get("crop") is not None:
-        cv2.imwrite(str(folder / f"{base_name}_crop.jpg"), stat["crop"])
-    dest = _transfer(photo_file, folder / photo_file.name, move)
-    return "success", [{"number": number, "reliable": reliable, "timecode": None,
-                        "folder": str(folder), "clip": str(dest)}], number, 1
+    """Tri de videos."""
+    return _run_pipeline(
+        "video", input_dir, output_dir, model_path, frame_step=frame_step,
+        target_analyze_fps=target_analyze_fps, resume=resume, yolo_conf=yolo_conf,
+        yolo_imgsz=yolo_imgsz, sharpness_min=sharpness_min,
+        min_distinct_frames=min_distinct_frames, ocr_min_confidence=ocr_min_confidence,
+        top_k_candidates=top_k_candidates, multi_passage=multi_passage,
+        passage_gap_seconds=passage_gap_seconds,
+        min_passage_distinct_frames=min_passage_distinct_frames,
+        startlist_path=startlist_path, startlist_strict=startlist_strict,
+        video_output=video_output, video_margin_seconds=video_margin_seconds,
+        move=move_video, ocr_choice=ocr_choice, early_accept=early_accept,
+        fast_variants=fast_variants, recognition_only=recognition_only, debug=debug,
+        on_event=on_event, stop_event=stop_event)
 
 
 def run_photo_pipeline(
@@ -1391,44 +1816,15 @@ def run_photo_pipeline(
     on_event: Optional[Callable[[dict], None]] = None,
     stop_event: Optional[Event] = None,
 ) -> dict:
-    run = _Run(input_dir, output_dir, model_path, resume, on_event, "photo")
-    # min_distinct_frames sans effet en photo (voir PHOTO_RELIABLE_MIN_CONF).
-    cfg = _make_cfg(sharpness_min, 1, ocr_min_confidence, top_k_candidates,
-                    startlist_strict, early_accept, fast_variants, recognition_only)
-    model, infer_kwargs, ocr, yolo_imgsz, startlist = run.load_models(
-        cfg, ocr_choice, recognition_only, startlist_path, startlist_strict, yolo_imgsz)
-    det = {"ocr": ocr, "startlist": startlist, "cfg": cfg}
-
-    photo_files = run.list_media(PHOTO_EXTENSIONS)
-    tmp_path = _make_ocr_tmp_path()
-    try:
-        for index, photo_file in enumerate(photo_files, start=1):
-            if run.stop_requested(stop_event):
-                break
-            if run.skip_if_done(index, photo_file):
-                continue
-
-            started = perf_counter()
-            run.emit("video_start", index=index, total=len(photo_files), video_name=photo_file.name)
-            frame = cv2.imread(str(photo_file))
-            if frame is None:
-                run.error(index, photo_file, "Image illisible")
-                continue
-            try:
-                result = model(frame, verbose=False, imgsz=yolo_imgsz, conf=yolo_conf,
-                               **infer_kwargs)[0]
-            except Exception as exc:
-                log.exception("YOLO a echoue sur %s", photo_file)
-                run.error(index, photo_file, str(exc))
-                continue
-
-            candidates = _yolo_candidates(frame, result, yolo_conf, frame_index=0)
-            status, records, number, n_passages = _store_photo(
-                run, photo_file, run.base_name(photo_file), candidates, det,
-                move_photo, tmp_path, debug)
-            run.complete(index, photo_file, started, status, records, number, n_passages)
-    finally:
-        if tmp_path.exists():
-            tmp_path.unlink()
-
-    return run.finish()
+    """Tri de photos seules. min_distinct_frames / top_k / early_accept sont
+    sans effet : la decision est propre au mode photo (voir _photo_verdict)."""
+    return _run_pipeline(
+        "photo", input_dir, output_dir, model_path, frame_step=3, target_analyze_fps=0.0,
+        resume=resume, yolo_conf=yolo_conf, yolo_imgsz=yolo_imgsz, sharpness_min=sharpness_min,
+        min_distinct_frames=1, ocr_min_confidence=ocr_min_confidence,
+        top_k_candidates=top_k_candidates, multi_passage=False, passage_gap_seconds=2.0,
+        min_passage_distinct_frames=2, startlist_path=startlist_path,
+        startlist_strict=startlist_strict, video_output=True, video_margin_seconds=5.0,
+        move=move_photo, ocr_choice=ocr_choice, early_accept=early_accept,
+        fast_variants=fast_variants, recognition_only=recognition_only, debug=debug,
+        on_event=on_event, stop_event=stop_event)

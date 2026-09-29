@@ -21,8 +21,9 @@ classifier/src/models/*.export.json
 classifier/src/models/*_openvino_model/
 classifier/src/models/*.onnx
 
-# adrille-rallye a deja son propre depot git (nested repo) -> pas duplique ici
+# Sites web : chacun a son propre depot git (nested repo) -> pas duplique ici
 adrille-rallye/
+ARWebsite/
 
 # Zip stale/regenerable (le vrai artefact est produit par la CI desormais)
 ARDesktop.zip

@@ -18,7 +18,11 @@ from rallye_common import normalize_number, is_valid_number
     ("0b", "0B"),        # insensible a la casse
     (" 17 ", "17"),      # espaces autour
     ("17-", "17"),       # ponctuation parasite retiree
-    ("O7", "07"),        # 'O' en tete = confusion OCR chiffre '0'
+    ("O7", "07"),        # 'O' en tete = confusion OCR chiffre '0' (rejete ensuite)
+    ("08", "0B"),        # apres un 0 : lettre seulement -> '8' = 'B' mal lu
+    ("008", "00B"),
+    ("OB", "0B"),
+    ("80", "80"),        # le 8 n'est remappe qu'apres un 0 de tete
     ("I7", "17"),        # 'I' -> '1'
     ("S7", "57"),        # 'S' -> '5' (uniquement si PAS en position suffixe)
     ("", ""),
@@ -47,7 +51,15 @@ def test_normalize_number_preserves_trailing_letter_not_digit_mapped():
     ("0C", True),
     ("17B", False),   # regression testee explicitement : numero de concurrent
     ("42A", False),   # normal + lettre -> n'existe pas dans la convention rallye
-    ("00B", False),   # lettre autorisee sur "0" exact, pas "00"
+    ("00", True),     # voitures ouvreuses 00 / 00A
+    ("00B", True),
+    ("08", False),    # zero de tete suivi d'un chiffre : n'existe pas
+    ("072", False),
+    ("007", False),
+    ("000", False),
+    ("000A", False),
+    ("100", True),
+    ("905", True),
     ("1234", False),  # plus de 3 chiffres
     ("", False),
     ("B", False),     # pas de partie numerique
@@ -67,5 +79,11 @@ def test_is_valid_number_rejects_competitor_with_letter_suffix():
 
 
 def test_is_valid_number_accepts_opener_cars():
-    for opener in ("0A", "0B", "0C", "0Z"):
+    for opener in ("0A", "0B", "0C", "0Z", "00A", "00B"):
         assert is_valid_number(opener) is True
+
+
+def test_is_valid_number_rejects_leading_zero_followed_by_digits():
+    """Apres 0 ou 00, il ne peut y avoir que des lettres."""
+    for bogus in ("01", "08", "09", "072", "007", "0012"):
+        assert is_valid_number(bogus) is False

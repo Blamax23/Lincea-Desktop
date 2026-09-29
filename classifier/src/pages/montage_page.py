@@ -266,7 +266,7 @@ class MontagePage(ctk.CTkFrame):
             self._mlog(e.get("message", ""))
         elif t in ("titled_done", "auto_done"):
             if e.get("ok"):
-                self.mtg_status.configure(text="Montage terminé ✓", text_color="#3a3")
+                self.mtg_status.configure(text="Montage terminé", text_color="#3a3")
                 self._mlog(f"Export : {e.get('output', '')}")
             else:
                 self.mtg_status.configure(text="Échec du montage", text_color="#c44")

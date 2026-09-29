@@ -12,11 +12,16 @@ de voiture (YOLO + OCR).
   - **Normalisation** des numéros avec suffixe lettre (`0B` n'est plus lu `08`,
     et un numéro normal + lettre comme `17B` est rejeté — convention rallye :
     la lettre n'existe que sur `0` pour les voitures ouvreuses)
-  - **Multi-passages** : plusieurs voitures détectées dans une même vidéo longue (caméra fixe)
-  - **Sortie vidéo** : 1 passage → vidéo entière ; plusieurs → un clip `[début−5s ; fin+5s]` par passage
+  - **Multi-passages** : plusieurs voitures détectées dans une même vidéo longue (caméra fixe).
+    Deux voitures qui se suivent sans trou de détection sont séparées si leurs numéros
+    sont lus sur des plages de temps disjointes ; deux numéros différents ne fusionnent
+    jamais (seule une lecture isolée sur 1 frame peut être absorbée par un passage fiable)
+  - **Sortie vidéo** : 1 passage → vidéo entière (sauf vidéo longue : clip) ; plusieurs →
+    un clip `[début−5s ; fin+5s]` par passage, voitures illisibles comprises
   - **Liste des engagés** optionnelle (bonus ou mode strict)
-  - **Mode Photos** : une seule observation par image (pas de vote multi-frames),
-    pensé pour les photographes
+  - **Mode Photos** : décision propre (pas le vote multi-frames de la vidéo) — fiabilité
+    par accord entre variantes d'image, sans hésitation entre deux numéros ; une photo
+    avec plusieurs voitures fiables est copiée dans chaque dossier
 - Monteur automatique dans `montage.py` : découpe détectée par YOLO + assemblage
 - Review IA (`review_ai.py`) : re-vérification des cas douteux par un VLM (Gemini)
 - Licence signée (`licensing.py`, Ed25519) : voir `src/edition.py` — le même code
@@ -132,7 +137,7 @@ Tous regroupés dans des volets dépliables (valeurs par défaut entre parenthè
 - Images analysées/seconde (0 = automatique)
 - Confiance YOLO mini (0.20)
 - Netteté mini (15) : seuil en dessous duquel un crop est jugé flou
-- Frames distinctes mini (2) : sinon le numéro va dans `_A_VERIFIER/`
+- Images mini fiable (2) : sinon le numéro va dans `_A_VERIFIER/` (vidéo uniquement)
 - Multi-passages (activé) + écart entre passages (2 s)
 
 **Sortie vidéo**

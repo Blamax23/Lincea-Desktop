@@ -26,6 +26,16 @@ from app_common import (MODELS_DIR, CACHE_DIR, PRESETS, detect_machine, load_tim
 
 log = get_logger("app_ctk")
 
+MODE_VIDEO = "Vidéos"
+MODE_PHOTO = "Photos"
+# Par mode : (titre, libellé du dossier d'entrée, bouton, unité, valeur moteur, aide)
+MODES = {
+    MODE_VIDEO: ("Classer les vidéos", "Vidéos en entrée", "Démarrer le tri", "vidéo", "video",
+                 "Chaque vidéo est rangée dans le dossier de son numéro."),
+    MODE_PHOTO: ("Classer les photos", "Photos en entrée", "Démarrer le tri photo", "photo", "photo",
+                 "Chaque photo est rangée dans le dossier de son numéro."),
+}
+
 class ClassifyPage(ctk.CTkFrame):
     """Page de tri des vidéos."""
     def __init__(self, master):
@@ -51,10 +61,13 @@ class ClassifyPage(ctk.CTkFrame):
         # change radicalement ce qui est pertinent d'afficher en dessous.
         mode_row = ctk.CTkFrame(self, fg_color="transparent")
         mode_row.grid(row=1, column=0, columnspan=2, sticky="w", padx=4, pady=(0, 14))
-        self.media_mode = ctk.CTkSegmentedButton(mode_row, values=["🎥 Vidéos", "📷 Photos"],
+        self.media_mode = ctk.CTkSegmentedButton(mode_row, values=list(MODES),
                                                  command=self._set_media_mode)
-        self.media_mode.set("🎥 Vidéos")
+        self.media_mode.set(MODE_VIDEO)
         self.media_mode.grid(row=0, column=0)
+        self.mode_hint = ctk.CTkLabel(mode_row, text=MODES[MODE_VIDEO][5], text_color="gray",
+                                      font=("Segoe UI", 11))
+        self.mode_hint.grid(row=0, column=1, padx=(12, 0))
 
         # ════════ COLONNE GAUCHE — réglages (défilables) + Démarrer ════════
         left = ctk.CTkFrame(self, fg_color="transparent")
@@ -79,8 +92,7 @@ class ClassifyPage(ctk.CTkFrame):
         self.model_menu = ctk.CTkOptionMenu(mrow, values=["aucun"],
                                             command=lambda _=None: self._update_estimate())
         self.model_menu.grid(row=0, column=0, sticky="ew", padx=(0, 6))
-        ctk.CTkButton(mrow, text="↻", width=36,
-                      command=self._refresh_models).grid(row=0, column=1)
+        outline_button(mrow, "Actualiser", self._refresh_models, width=90).grid(row=0, column=1)
         self.estimate_label = ctk.CTkLabel(io, text="", text_color="gray",
                                            font=("Segoe UI", 11), anchor="w")
         self.estimate_label.grid(row=3, column=0, columnspan=3, sticky="w", padx=12, pady=(0, 6))
@@ -142,30 +154,33 @@ class ClassifyPage(ctk.CTkFrame):
             row=0, column=0, columnspan=6, sticky="w", padx=10, pady=(8, 4))
 
         self.adv_fields = {}
+        self._adv_widgets = {}  # cle -> (label, champ), pour masquer en mode photo
         adv_specs = [
             ("yolo_imgsz", "Résolution YOLO", "960"),
             ("top_k_candidates", "Crops lus / passage", "30"),
             ("yolo_conf", "Confiance YOLO min", "0.20"),
             ("ocr_min_confidence", "Confiance OCR min", "0.20"),
             ("sharpness_min", "Netteté min", "15"),
-            ("min_distinct_frames", "Frames mini fiable", "2"),
+            ("min_distinct_frames", "Images mini (fiable)", "2"),
         ]
         for i, (key, label, default) in enumerate(adv_specs):
             r = 1 + i // 2
             c = (i % 2) * 3
-            ctk.CTkLabel(self.adv_frame, text=label).grid(row=r, column=c, sticky="w", padx=(10, 4), pady=4)
+            lbl = ctk.CTkLabel(self.adv_frame, text=label)
+            lbl.grid(row=r, column=c, sticky="w", padx=(10, 4), pady=4)
             e = ctk.CTkEntry(self.adv_frame, width=70)
             e.insert(0, default)
             e.grid(row=r, column=c + 1, sticky="w", pady=4)
             self.adv_fields[key] = (e, default)
+            self._adv_widgets[key] = (lbl, e)
 
         preset_row = ctk.CTkFrame(self.adv_frame, fg_color="transparent")
         preset_row.grid(row=4, column=0, columnspan=6, sticky="w", padx=10, pady=(10, 2))
         ctk.CTkLabel(preset_row, text="Préréglages :").grid(row=0, column=0, padx=(0, 6))
-        for i, (nm, emoji) in enumerate([("Rapide", "⚡"), ("Équilibré", "⚖️"), ("Précis", "🎯")]):
-            outline_button(preset_row, f"{emoji} {nm}", lambda n=nm: self._apply_preset(n),
-                           width=104).grid(row=0, column=1 + i, padx=3)
-        outline_button(preset_row, "🔍 Auto-détection", self._auto_detect, width=140).grid(
+        for i, nm in enumerate(("Rapide", "Équilibré", "Précis")):
+            outline_button(preset_row, nm, lambda n=nm: self._apply_preset(n),
+                           width=92).grid(row=0, column=1 + i, padx=3)
+        outline_button(preset_row, "Auto-détection", self._auto_detect, width=120).grid(
             row=0, column=4, padx=(12, 0))
         self.detect_label = ctk.CTkLabel(self.adv_frame, text="", text_color="gray",
                                          font=("Segoe UI", 11))
@@ -178,9 +193,9 @@ class ClassifyPage(ctk.CTkFrame):
         self.fast_variants = ctk.BooleanVar(value=False)
         self.enable_detection = ctk.BooleanVar(value=False)  # reconnaissance seule par défaut
         self.debug = ctk.BooleanVar(value=False)
-        ctk.CTkCheckBox(self.adv_frame, variable=self.early_accept,
-                        text="Arrêt anticipé").grid(
-            row=7, column=0, columnspan=6, sticky="w", padx=14, pady=2)
+        self._early_cb = ctk.CTkCheckBox(self.adv_frame, variable=self.early_accept,
+                                         text="Arrêt anticipé")
+        self._early_cb.grid(row=7, column=0, columnspan=6, sticky="w", padx=14, pady=2)
         ctk.CTkCheckBox(self.adv_frame, variable=self.fast_variants,
                         text="Variantes OCR réduites").grid(
             row=8, column=0, columnspan=6, sticky="w", padx=14, pady=2)
@@ -192,35 +207,41 @@ class ClassifyPage(ctk.CTkFrame):
             row=10, column=0, columnspan=6, sticky="w", padx=14, pady=(2, 8))
 
         # ═══ BLOC 3 — Multi-passages (replié) ═══
-        self.mp_btn, self.mp_frame = collapsible(settings, "Multi-passages")
+        self.mp_btn, self.mp_frame = collapsible(settings, "Plusieurs voitures par vidéo (multi-passages)")
         self.mp_btn.grid(row=4, column=0, sticky="ew", pady=(0, 2))
         self.mp_frame.grid(row=5, column=0, sticky="ew", pady=(0, 10))
         self.mp_frame.grid_remove()
-        self.multi_passage = ctk.BooleanVar(value=True)
-        ctk.CTkCheckBox(self.mp_frame, text="Activer le multi-passages",
+        # Par défaut : une vidéo = une voiture (cas le plus courant).
+        self.multi_passage = ctk.BooleanVar(value=False)
+        ctk.CTkCheckBox(self.mp_frame, text="Détecter plusieurs voitures dans une même vidéo",
                         variable=self.multi_passage).grid(
-            row=0, column=0, columnspan=4, sticky="w", padx=12, pady=(10, 6))
+            row=0, column=0, columnspan=4, sticky="w", padx=12, pady=(10, 2))
+        ctk.CTkLabel(self.mp_frame, justify="left", anchor="w", wraplength=500,
+                     text_color="gray", font=("Segoe UI", 11),
+                     text="Chaque voiture reçoit son propre clip dans le dossier de son "
+                          "numéro. Une vidéo avec une seule voiture est rangée entière.").grid(
+            row=1, column=0, columnspan=4, sticky="w", padx=12, pady=(0, 6))
         ctk.CTkLabel(self.mp_frame, text="Écart entre passages · s").grid(
-            row=1, column=0, sticky="w", padx=(12, 6), pady=4)
+            row=2, column=0, sticky="w", padx=(12, 6), pady=4)
         self.passage_gap = ctk.CTkEntry(self.mp_frame, width=70)
         self.passage_gap.insert(0, "2.0")
-        self.passage_gap.grid(row=1, column=1, sticky="w", pady=4)
-        ctk.CTkLabel(self.mp_frame, text="Frames mini par passage").grid(
-            row=1, column=2, sticky="w", padx=(18, 6), pady=4)
+        self.passage_gap.grid(row=2, column=1, sticky="w", pady=4)
+        ctk.CTkLabel(self.mp_frame, text="Images mini par passage").grid(
+            row=2, column=2, sticky="w", padx=(18, 6), pady=4)
         self.passage_min_frames = ctk.CTkEntry(self.mp_frame, width=70)
         self.passage_min_frames.insert(0, "2")
-        self.passage_min_frames.grid(row=1, column=3, sticky="w", pady=4)
+        self.passage_min_frames.grid(row=2, column=3, sticky="w", pady=4)
         ctk.CTkLabel(self.mp_frame, text="Marge des clips · s").grid(
-            row=2, column=0, sticky="w", padx=(12, 6), pady=(4, 12))
+            row=3, column=0, sticky="w", padx=(12, 6), pady=(4, 12))
         self.video_margin = ctk.CTkEntry(self.mp_frame, width=70)
         self.video_margin.insert(0, "5.0")
-        self.video_margin.grid(row=2, column=1, sticky="w", pady=(4, 12))
+        self.video_margin.grid(row=3, column=1, sticky="w", pady=(4, 12))
 
         # ═══ BLOC 4 — Review IA ═══
         review_block = ctk.CTkFrame(settings, fg_color=("gray92", "gray17"))
         review_block.grid(row=6, column=0, sticky="ew", pady=(0, 4))
         review_block.grid_columnconfigure(1, weight=1)
-        ctk.CTkLabel(review_block, text="🤖 Review IA",
+        ctk.CTkLabel(review_block, text="Review IA",
                      font=F_SECTION).grid(row=0, column=0, columnspan=2, sticky="w",
                                           padx=12, pady=(8, 4))
         self.review_after = ctk.BooleanVar(value=False)
@@ -259,7 +280,7 @@ class ClassifyPage(ctk.CTkFrame):
         head.grid(row=0, column=0, sticky="ew", padx=12, pady=(12, 4))
         head.grid_columnconfigure(0, weight=1)
         ctk.CTkLabel(head, text="Exécution", font=F_SECTION).grid(row=0, column=0, sticky="w")
-        self.timer_label = ctk.CTkLabel(head, text="⏱ 00:00", anchor="e", font=(_MONO, 14, "bold"))
+        self.timer_label = ctk.CTkLabel(head, text="00:00", anchor="e", font=(_MONO, 14, "bold"))
         self.timer_label.grid(row=0, column=1, sticky="e")
 
         self.progress = ctk.CTkProgressBar(right)
@@ -271,9 +292,9 @@ class ClassifyPage(ctk.CTkFrame):
         sec = ctk.CTkFrame(right, fg_color="transparent")
         sec.grid(row=3, column=0, sticky="ew", padx=12, pady=(0, 6))
         sec.grid_columnconfigure((0, 1), weight=1)
-        outline_button(sec, "📂 Vérifier ce dossier →", self._goto_review).grid(
+        outline_button(sec, "Vérifier ce dossier", self._goto_review).grid(
             row=0, column=0, sticky="ew", padx=(0, 4))
-        self.review_btn = outline_button(sec, "🤖 Lancer la review IA", self._run_review_standalone)
+        self.review_btn = outline_button(sec, "Lancer la review IA", self._run_review_standalone)
         self.review_btn.grid(row=0, column=1, sticky="ew", padx=(4, 0))
 
         self.log_box = ctk.CTkTextbox(right, font=F_MONO)
@@ -286,12 +307,24 @@ class ClassifyPage(ctk.CTkFrame):
         self.after(100, self._poll)
 
     def _set_media_mode(self, value):
-        """Bascule Vidéos <-> Photos : masque les réglages qui n'ont de sens
+        """Bascule Vidéos / Photos : masque les réglages qui n'ont de sens
         que pour des vidéos (multi-passages, cadence d'analyse, rangement)."""
-        is_photo = value == "📷 Photos"
-        self.page_title.configure(text="Classer les photos" if is_photo else "Classer les vidéos")
-        self.input_label.configure(text="Photos en entrée" if is_photo else "Vidéos en entrée")
-        self.start_btn.configure(text="Démarrer le tri photo" if is_photo else "Démarrer le tri")
+        is_photo = value == MODE_PHOTO
+        title, input_label, start_text, _unit, _engine, hint = MODES[value]
+        self.page_title.configure(text=title)
+        self.input_label.configure(text=input_label)
+        self.start_btn.configure(text=start_text)
+        self.mode_hint.configure(text=hint)
+
+        # Réglages propres au vote multi-images de la vidéo : sans effet sur
+        # une photo (décision par accord entre variantes, voir engine).
+        video_only = [w for key in ("top_k_candidates", "min_distinct_frames")
+                      for w in self._adv_widgets[key]] + [self._early_cb]
+        for w in video_only:
+            if is_photo:
+                w.grid_remove()
+            else:
+                w.grid()
 
         if is_photo:
             self.mp_btn.force_close()
@@ -317,7 +350,7 @@ class ClassifyPage(ctk.CTkFrame):
 
     def _refresh_review_note(self):
         if self._has_gemini_key():
-            self.review_note.configure(text="✓ Incluse dans l'abonnement", text_color="#3a8a52")
+            self.review_note.configure(text="Incluse dans l'abonnement", text_color="#3a8a52")
         else:
             self.review_note.configure(text="Indisponible — aucune clé IA configurée",
                                        text_color="gray")
@@ -387,7 +420,7 @@ class ClassifyPage(ctk.CTkFrame):
         self._apply_preset(info["preset"])
         ram = f", {info['ram_gb']} Go RAM" if info["ram_gb"] else ""
         self.detect_label.configure(
-            text=f"🔍 {info['why']}{ram} → préréglage « {info['preset']} » appliqué.")
+            text=f"{info['why']}{ram} : préréglage « {info['preset']} » appliqué.")
         self._update_estimate()
 
     # ── Estimation du temps par vidéo (auto-calibrée sur les runs reels) ────
@@ -413,8 +446,9 @@ class ClassifyPage(ctk.CTkFrame):
     def _update_estimate(self, *_):
         ocr_key = "server"
         sec, source = self._estimate_seconds(ocr_key, self._current_imgsz())
+        unit = MODES[self.media_mode.get()][3]
         self.estimate_label.configure(
-            text=f"⏱ ≈ {human_duration(sec)} / vidéo · {source}")
+            text=f"Durée ≈ {human_duration(sec)} par {unit} ({source})")
 
     # ── Compteur temps réel ───────────────────────────────────────────────
     def _start_timer(self):
@@ -426,7 +460,7 @@ class ClassifyPage(ctk.CTkFrame):
         if not self._timer_running:
             return
         s = int(time.monotonic() - self._t0)
-        self.timer_label.configure(text=f"⏱ {s // 60:02d}:{s % 60:02d}")
+        self.timer_label.configure(text=f"{s // 60:02d}:{s % 60:02d}")
         self.after(1000, self._tick)
 
     def _stop_timer(self):
@@ -494,7 +528,8 @@ class ClassifyPage(ctk.CTkFrame):
             return
         ocr_key = "server"
         output_path.mkdir(parents=True, exist_ok=True)
-        is_photo = self.media_mode.get() == "📷 Photos"
+        mode = self.media_mode.get()
+        is_photo = mode == MODE_PHOTO
 
         # Paramètres avancés (repliés) : machine puissante -> valeurs plus hautes.
         # Communs aux deux modes -> lus une seule fois.
@@ -586,7 +621,7 @@ class ClassifyPage(ctk.CTkFrame):
         if review_enabled:
             self._apply_review_model()
             if not self._has_gemini_key():
-                self._log("⚠️ Review IA cochée mais aucune clé IA configurée — la review sera ignorée.")
+                self._log("Attention : review IA cochée mais aucune clé IA configurée — la review sera ignorée.")
 
         self._last_summary = None
         self._last_output_dir = output_path
@@ -597,7 +632,7 @@ class ClassifyPage(ctk.CTkFrame):
                     input_dir=str(input_path), output_dir=str(output_path),
                     model_path=str(model_file), on_event=self.event_queue.put,
                     stop_event=self.stop_event,
-                    media_mode=("photo" if is_photo else "video"), **params,
+                    media_mode=MODES[mode][4], **params,
                 )
                 # Enchaîne la review IA si demandée (et clé présente, pas d'arrêt).
                 if review_enabled and self._has_gemini_key() and not self.stop_event.is_set():
@@ -646,21 +681,22 @@ class ClassifyPage(ctk.CTkFrame):
             self._log(f"  [{d}/{tot}] {e.get('crop', '')} : {e.get('current')} → "
                       f"{e.get('read')} ({e.get('decision')})")
         elif t == "review_item_error":
-            self._log(f"  ⚠️ erreur sur {e.get('crop', '')} : {e.get('error', '')}")
+            self._log(f"  erreur sur {e.get('crop', '')} : {e.get('error', '')}")
         elif t == "review_no_internet" or t == "review_quota":
-            self._log("⚠️ " + e.get("message", ""))
+            self._log("Attention : " + e.get("message", ""))
         elif t == "review_error":
             self._log("Review IA : " + e.get("message", ""))
         elif t == "review_done":
             c = e.get("calls", 0)
             err = e.get("errors", 0)
-            errtxt = f" · ⚠️ {err} erreurs" if err else ""
-            self._log(f"Review IA finie : {c} appels · {e.get('ok', 0)} confirmés · "
+            errtxt = f" · {err} erreurs" if err else ""
+            self._log(f"Review IA finie : {c} appels · {e.get('ok', 0)} confirmés "
+                      f"(dont {e.get('promoted', 0)} sortis de « à vérifier ») · "
                       f"{e.get('moved', 0)} corrigés · {e.get('flagged', 0)} à vérifier · "
                       f"{e.get('unreadable', 0)} illisibles{errtxt} — _REVIEW_IA.csv")
-            self.status.configure(text="✅ Review IA terminée")
+            self.status.configure(text="Review IA terminée")
         elif t == "scan_done":
-            label = "Photos trouvées" if self.media_mode.get() == "📷 Photos" else "Vidéos trouvées"
+            label = "Photos trouvées" if self.media_mode.get() == MODE_PHOTO else "Vidéos trouvées"
             self.status.configure(text=f"{label} : {e.get('total_videos', 0)}")
         elif t == "video_start":
             i, tot = int(e.get("index", 0)), max(int(e.get("total", 1)), 1)
@@ -668,12 +704,16 @@ class ClassifyPage(ctk.CTkFrame):
             self.progress.set((i - 1) / tot)
         elif t == "passage_done":
             flag = "" if e.get("reliable", True) else "  [À VÉRIFIER]"
-            self._log(f"    passage {e.get('timecode', '')} -> {e.get('number', '')}{flag}")
+            absorbed = e.get("absorbed") or []
+            note = (f"  (lecture écartée, même voiture : {', '.join(absorbed)})"
+                    if absorbed else "")
+            self._log(f"    passage {e.get('timecode', '')} -> {e.get('number', '')}{flag}{note}")
         elif t == "video_done":
             i, tot = int(e.get("index", 0)), max(int(e.get("total", 1)), 1)
             self.progress.set(i / tot)
             if e.get("status") == "success":
-                self._log(f"[{i}/{tot}] OK {e.get('video_name', '')} -> {e.get('number')} "
+                tag = "À VÉRIFIER" if e.get("doubt") else "OK"
+                self._log(f"[{i}/{tot}] {tag} {e.get('video_name', '')} -> {e.get('number')} "
                           f"({e.get('passages', 0)} passage(s))")
             elif e.get("status") == "illegible":
                 self._log(f"[{i}/{tot}] ILLISIBLE {e.get('video_name', '')} "
@@ -684,9 +724,9 @@ class ClassifyPage(ctk.CTkFrame):
             s = e.get("summary", {})
             self._stop_timer()
             secs = int(s.get("elapsed_seconds", 0))
-            self.timer_label.configure(text=f"⏱ {secs // 60:02d}:{secs % 60:02d}")
+            self.timer_label.configure(text=f"{secs // 60:02d}:{secs % 60:02d}")
             duree = human_duration(s.get("elapsed_seconds", 0))
-            self.status.configure(text=f"✅ Traitement terminé en {duree}")
+            self.status.configure(text=f"Traitement terminé en {duree}")
             self._log(f"Temps de traitement : {duree}")
             # Auto-calibration : on memorise le temps reel/video pour cette config.
             # Seuls les medias reellement analyses : ceux sautes a la reprise
@@ -701,8 +741,9 @@ class ClassifyPage(ctk.CTkFrame):
                 stats[self._run_sig] = st
                 save_timing_stats(stats)
                 self._update_estimate()
-            self._log(f"Résumé : classées={s.get('success', 0)} passages={s.get('passages_total', 0)} "
-                      f"sans_résultat={s.get('no_ocr', 0)}")
+            self._log(f"Résumé : fiables={s.get('success', 0) - s.get('doubt', 0)} "
+                      f"à_vérifier={s.get('doubt', 0)} passages={s.get('passages_total', 0)} "
+                      f"illisibles_ou_sans_résultat={s.get('no_ocr', 0)}")
             self._last_summary = s
         elif t == "fatal":
             self._log(f"ERREUR FATALE : {e.get('error', '')}")
@@ -723,23 +764,25 @@ class ClassifyPage(ctk.CTkFrame):
         if not s:
             return
         total = int(s.get("total", 0))
-        success = int(s.get("success", 0))
+        doubt = int(s.get("doubt", 0))
+        reliable = int(s.get("success", 0)) - doubt
         no_ocr = int(s.get("no_ocr", 0))
         errors = int(s.get("errors", 0))
         stopped = bool(s.get("stopped"))
-        taux = f"{(success / total * 100):.0f} %" if total else "—"
+        taux = f"{(reliable / total * 100):.0f} %" if total else "—"
         lines = [
-            f"{success}/{total} classées avec succès ({taux})",
-            f"{no_ocr} à vérifier manuellement (_A_VERIFIER / _SANS_RESULTAT)",
+            f"{reliable}/{total} classées de façon fiable ({taux})",
+            f"{doubt} classées mais à confirmer (_A_VERIFIER)",
+            f"{no_ocr} sans numéro lisible (_A_VERIFIER/_ILLISIBLE ou _SANS_RESULTAT)",
         ]
         if errors:
-            lines.append(f"⚠️ {errors} erreur(s) pendant le traitement")
+            lines.append(f"{errors} erreur(s) pendant le traitement")
         if stopped:
             lines.append("(arrêt demandé en cours de route — traitement incomplet)")
         message = "\n".join(lines)
         if s.get("recap_csv"):
             message += f"\n\nRécap détaillé : {s['recap_csv']}"
-        if no_ocr > 0 and self._last_output_dir:
+        if (no_ocr or doubt) and self._last_output_dir:
             if messagebox.askyesno("Traitement terminé", message + "\n\nOuvrir le dossier « À vérifier » ?"):
                 from engine import DOUBT_FOLDER
                 target = self._last_output_dir / DOUBT_FOLDER

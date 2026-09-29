@@ -210,3 +210,36 @@ def test_distant_same_number_does_not_merge_unrelated_middle_car():
     # Les deux "17" sont sous le plafond -> fusionnes en un seul.
     assert numbers.count("17") == 1
     assert len(merged) == 2
+
+
+# ── Regles numeros differents (refonte multi-passages) ──────────────────────
+def test_two_doubtful_different_numbers_stay_two_cars():
+    """Avant : deux numeros differents proches fusionnaient des qu'un des deux
+    n'etait pas fiable -> une voiture disparaissait."""
+    passages = [_p(0.0, 3.0, "17", distinct=2), _p(5.0, 8.0, "42", distinct=2)]
+    fused = _merge_passages(passages, passage_gap_seconds=2.0)
+    assert [p["detected_number"] for p in fused] == ["17", "42"]
+
+
+def test_reliable_absorbs_single_frame_misread_and_keeps_its_number():
+    passages = [_p(0.0, 5.0, "17", distinct=6, reliable=True), _p(6.0, 6.5, "11", distinct=1)]
+    fused = _merge_passages(passages, passage_gap_seconds=2.0)
+    assert len(fused) == 1
+    assert fused[0]["detected_number"] == "17"
+    assert fused[0]["distinct_frames"] == 6
+    assert fused[0]["end_sec"] == 6.5
+
+
+def test_absorbed_fragment_never_makes_a_doubtful_number_reliable():
+    """Avant : fusion d'un fiable '12' (3 frames) avec un douteux '47'
+    (5 frames) -> on gardait '47' ET on le marquait fiable."""
+    passages = [_p(0.0, 3.0, "12", distinct=3, reliable=True), _p(4.0, 6.0, "47", distinct=5)]
+    fused = _merge_passages(passages, passage_gap_seconds=2.0)
+    assert [(p["detected_number"], p["reliable"]) for p in fused] == [("12", True), ("47", False)]
+
+
+def test_illegible_absorbed_by_doubtful_keeps_it_doubtful():
+    passages = [_p(0.0, 3.0, "12", distinct=1), _p(4.0, 5.0, illegible=True)]
+    fused = _merge_passages(passages, passage_gap_seconds=2.0)
+    assert len(fused) == 1
+    assert (fused[0]["detected_number"], fused[0]["reliable"]) == ("12", False)

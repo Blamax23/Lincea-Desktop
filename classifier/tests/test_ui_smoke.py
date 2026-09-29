@@ -67,3 +67,12 @@ def test_pick_startlist_from_pdf_keeps_only_numbers(app, fresh_install, monkeypa
 
     assert (cache / "startlist.csv").read_text(encoding="utf-8") == "12\n47\n"
     assert page.startlist_path == str(cache / "startlist.csv")
+
+
+def test_media_modes_switch_labels(app):
+    page = app.pages["classify"]
+    for mode, label in (("Photos", "Photos en entrée"),
+                        ("Vidéos", "Vidéos en entrée")):
+        page.media_mode.set(mode)
+        page._set_media_mode(mode)
+        assert page.input_label.cget("text") == label
