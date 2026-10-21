@@ -1,0 +1,126 @@
+"""Page Monter, cote Python : clips d'un dossier de numero, sortie par
+defaut, lancement du montage automatique (classifier/src/montage.py).
+
+Meme moteur que l'app actuelle : chaque clip est coupe au passage de la
+voiture (detection), le premier garde son debut sous la carte de
+presentation, puis tout est assemble.
+"""
+import shutil
+from pathlib import Path
+
+from app_common import CACHE_DIR, MODELS_DIR
+from rallye_common import VIDEO_EXTENSIONS, natural_key
+
+from .sort_job import Job
+
+MONTAGES_FOLDER = "_MONTAGES"   # meme nom que montage.MONTAGES_FOLDER (non importe : lourd)
+
+
+def resolve_model():
+    """Modele de detection pour reperer le passage : meme choix que l'app
+    actuelle (premier modele apex/rallye par ordre alphabetique)."""
+    models = sorted(MODELS_DIR.glob("*.pt"))
+    for pref in ("apex", "rallye"):
+        for m in models:
+            if pref in m.stem.lower():
+                return m
+    return models[0] if models else None
+
+
+def list_clips(folder: str) -> list:
+    """Videos du dossier (pas les sous-dossiers), dans l'ordre naturel des noms."""
+    from montage import get_video_duration
+    root = Path(folder or "")
+    if not root.is_dir():
+        raise ValueError("Dossier introuvable.")
+    clips = [p for p in root.iterdir()
+             if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS and not p.name.startswith((".", "_"))]
+    return [{"path": str(p), "name": p.name, "duration": round(get_video_duration(str(p)), 2)}
+            for p in sorted(clips, key=lambda p: natural_key(p.name))]
+
+
+def numbers_of(output_dir: str) -> list:
+    """Dossiers de numero d'une sortie de tri qui contiennent des videos."""
+    root = Path(output_dir or "")
+    if not root.is_dir():
+        return []
+    out = []
+    for d in sorted(root.iterdir(), key=lambda d: natural_key(d.name)):
+        if not d.is_dir() or d.name.startswith("_"):
+            continue
+        n = sum(1 for p in d.iterdir() if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS)
+        if n:
+            out.append({"name": d.name, "path": str(d), "count": n})
+    return out
+
+
+def default_output(folder: str) -> str:
+    """<sortie>/_MONTAGES/<numero>.mp4 pour un dossier de numero d'une sortie
+    de tri ; sinon montage_<dossier>.mp4 a cote du dossier."""
+    f = Path(folder)
+    if (f.parent / "_PROGRESS.json").exists() or (f.parent / "_RECAP.csv").exists():
+        return str(f.parent / MONTAGES_FOLDER / f"{f.name}.mp4")
+    return str(f.parent / f"montage_{f.name}.mp4")
+
+
+def import_logo(path: str) -> dict:
+    src = Path(path)
+    dest = CACHE_DIR / ("logo" + src.suffix.lower())
+    shutil.copy(src, dest)
+    return {"path": str(dest), "name": src.name, "preview": logo_preview(str(dest))}
+
+
+def logo_preview(path: str):
+    """Petite image du logo (data URL) pour l'apercu de la carte, ou None.
+    Seuls les logos importes (dans le cache de l'app) sont lus."""
+    p = Path(path or "")
+    if not p.is_file() or p.parent.resolve() != CACHE_DIR.resolve() or not p.stem == "logo":
+        return None
+    try:
+        import base64
+        import io
+        from PIL import Image
+        img = Image.open(p).convert("RGBA")
+        img.thumbnail((400, 160))
+        buf = io.BytesIO()
+        img.save(buf, "PNG")
+        return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+    except Exception:
+        return None
+
+
+def _num(v, default):
+    try:
+        return max(0.0, float(str(v).replace(",", ".")))
+    except (TypeError, ValueError):
+        return default
+
+
+def start_montage(clips: list, metadata: dict, out_path: str, margin, intro_max) -> Job:
+    if not clips:
+        raise ValueError("Aucun clip à monter.")
+    missing = [c for c in clips if not Path(c).is_file()]
+    if missing:
+        raise ValueError(f"Clip introuvable : {Path(missing[0]).name}")
+    if not out_path:
+        raise ValueError("Choisis où enregistrer le montage.")
+    model = resolve_model()
+    if model is None:
+        raise ValueError("Aucun modèle de détection installé.")
+    out = Path(out_path)
+    if out.suffix.lower() != ".mp4":
+        out = out.with_suffix(".mp4")
+    job = Job("montage")
+    job.output_dir = str(out)
+    meta = {k: str(metadata.get(k) or "").strip()
+            for k in ("rallye", "date", "pilote", "copilote", "monteur", "logo")}
+
+    def target():
+        from montage import build_auto_montage   # charge YOLO : a la demande
+        out.parent.mkdir(parents=True, exist_ok=True)
+        build_auto_montage([{"path": c} for c in clips], meta, str(out), model_path=str(model),
+                           margin=_num(margin, 2.0), intro_max=_num(intro_max, 7.0),
+                           on_event=job.emit, stop_event=job.stop_event)
+
+    job._run(target)
+    return job

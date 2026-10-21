@@ -1,0 +1,176 @@
+/* Fausse API pour travailler le rendu dans un navigateur (index.html?mock).
+   ?mock&login affiche l'écran de connexion. Jamais chargée dans l'app. */
+(() => {
+  const q = new URLSearchParams(location.search);
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  let queue = [];
+  let running = false;
+  let t0 = 0;
+  let stopped = false;
+  const lic = { valid: true, email: "maxime@exemple.fr", plan: "studio", days_left: 12, features: ["tri", "montage"] };
+
+  async function simulate(mode) {
+    const unit = mode === "photo" ? "IMG_" : "C1";
+    const files = Array.from({ length: 14 }, (_, i) => `${unit}${String(100 + i).padStart(3, "0")}.${mode === "photo" ? "JPG" : "MP4"}`);
+    const push = (e) => queue.push(e);
+    push({ type: "info", message: "Moteur selectionne: rallye" });
+    push({ type: "info", message: "Chargement YOLO..." });
+    await wait(500);
+    push({ type: "info", message: "YOLO tourne sur : GPU Apple (MPS)" });
+    push({ type: "info", message: "Chargement OCR..." });
+    await wait(500);
+    push({ type: "scan_done", total_videos: files.length });
+    const summary = { total: files.length, success: 0, doubt: 0, no_ocr: 0, errors: 0, processed: 0, stopped: false };
+    const nums = ["12", "45", "7", "103", "0A", "88", "21", "64", "5", "17", "9", "230", "41", "3"];
+    for (let i = 0; i < files.length; i++) {
+      if (stopped) { summary.stopped = true; push({ type: "stopped", message: "Arret demande par l'utilisateur" }); break; }
+      push({ type: "video_start", index: i + 1, total: files.length, video_name: files[i] });
+      await wait(420);
+      const r = i % 7;
+      if (r === 3) {
+        push({ type: "passage_done", video_name: files[i], timecode: "00h00m04s", number: nums[i], reliable: false });
+        push({ type: "video_done", index: i + 1, total: files.length, video_name: files[i], status: "success", number: nums[i], doubt: true });
+        summary.success++; summary.doubt++;
+      } else if (r === 5) {
+        push({ type: "video_done", index: i + 1, total: files.length, video_name: files[i], status: "no_ocr" });
+        summary.no_ocr++;
+      } else {
+        push({ type: "passage_done", video_name: files[i], timecode: "00h00m03s", number: nums[i], reliable: true });
+        push({ type: "video_done", index: i + 1, total: files.length, video_name: files[i], status: "success", number: nums[i], doubt: false });
+        summary.success++;
+      }
+      summary.processed++;
+    }
+    push({ type: "info", message: "Récap écrit : _RECAP.csv" });
+    push({ type: "info", message: "Temps par étape : ocr 58 % · apex 29 % · decodage 11 % · image_complete 2 % (+ chargement des modèles 2 s) — détail : _MESURES.json" });
+    summary.elapsed_seconds = (performance.now() - t0) / 1000;
+    push({ type: "finished", summary });
+    push({ type: "all_done" });
+    running = false;
+  }
+
+  // ── Vérifier : petit système de fichiers en mémoire ──
+  const svg = (txt, bg) => "data:image/svg+xml," + encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 100"><rect width="160" height="100" fill="${bg}"/><rect x="40" y="22" width="80" height="56" rx="6" fill="#f5f5f0"/><text x="80" y="64" font-family="Arial" font-weight="700" font-size="34" text-anchor="middle" fill="#1c1c1e">${txt}</text></svg>`);
+  const scene = (txt) => "data:image/svg+xml," + encodeURIComponent(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 200"><rect width="320" height="200" fill="#6b7f8c"/><rect y="130" width="320" height="70" fill="#7d6e5a"/><rect x="90" y="95" width="150" height="55" rx="12" fill="#c43b2f"/><rect x="140" y="104" width="50" height="30" rx="3" fill="#fff"/><text x="165" y="127" font-family="Arial" font-weight="700" font-size="20" text-anchor="middle">${txt}</text><circle cx="120" cy="152" r="14" fill="#222"/><circle cx="212" cy="152" r="14" fill="#222"/></svg>`);
+  const fs = {
+    "_A_VERIFIER/12": ["C1203.MP4", "C1210.MP4"],
+    "_A_VERIFIER/71": ["C1188.MP4"],
+    "_A_VERIFIER/_ILLISIBLE/C1150": ["C1150.MP4"],
+    "_SANS_RESULTAT": ["C1100.MP4", "C1101.MP4"],
+    "7": ["C1102.MP4", "C1140.MP4", "C1177.MP4"],
+    "12": ["C1103.MP4"],
+    "45": ["C1104.MP4", "C1129.MP4"],
+    "103": ["C1105.MP4"],
+    "0A": ["C1099.MP4"],
+  };
+  const shown = {};
+  const nk = (a, b) => a.localeCompare(b, "fr", { numeric: true });
+  function node(rel, label) {
+    const kids = Object.keys(fs).filter((k) => k.startsWith(rel + "/") && !k.slice(rel.length + 1).includes("/"));
+    const sub = [...new Set(Object.keys(fs).filter((k) => k.startsWith(rel + "/")).map((k) => rel + "/" + k.slice(rel.length + 1).split("/")[0]))].sort(nk);
+    const children = sub.map((r) => node(r));
+    const count = (fs[rel] || []).length;
+    void kids;
+    return { name: rel.split("/").pop(), label: label || rel.split("/").pop(), rel, count, total: count + children.reduce((t, c) => t + c.total, 0), children };
+  }
+  function tree() {
+    const nums = Object.keys(fs).filter((k) => !k.startsWith("_") && !k.includes("/")).sort(nk);
+    const doubt = node("_A_VERIFIER", "À vérifier");
+    return { tree: { root: "/Users/maxime/Rallyes/Tri ES1", doubt, nores: node("_SANS_RESULTAT", "Sans résultat"), numbers: nums.map((n) => node(n)), todo: doubt.total, classified: 0 }, numbers: nums };
+  }
+  function prune() { for (const k of Object.keys(fs)) if (k.startsWith("_A_VERIFIER/") && !fs[k].length) delete fs[k]; }
+  function findFile(rel) { const i = rel.lastIndexOf("/"); return [rel.slice(0, i), rel.slice(i + 1)]; }
+
+  window.LinceaMock = {
+    verify_open: async () => tree(),
+    verify_pick: async () => tree(),
+    verify_tree: async () => tree(),
+    verify_files: async (rel) => {
+      const parts = rel.split("/");
+      const sug = parts.length === 2 && parts[0] === "_A_VERIFIER" && parts[1] !== "_ILLISIBLE" ? parts[1] : null;
+      const read = sug || (rel.startsWith("_") ? "?" : parts[0]);
+      return { suggested: sug, files: (fs[rel] || []).map((name, i) => {
+        const key = rel + name;
+        shown[key] = shown[key] || scene(read);
+        return { name, rel: `${rel}/${name}`, kind: "video", timecode: `00:00:0${(i % 8) + 2}`,
+          thumb: svg(read, "#2a2a2c"), crop_src: rel.startsWith("_SANS") ? null : svg(read, "#3a3a3c"),
+          src: "missing.mp4", full_src: shown[key] };
+      }) };
+    },
+    verify_move: async (rel, target) => {
+      target = String(target).toUpperCase() === "_SANS_RESULTAT" ? "_SANS_RESULTAT" : String(target).toUpperCase();
+      if (/[\/\\:*?"<>|]/.test(target) || target.startsWith("_") && target !== "_SANS_RESULTAT") return { error: "Nom de dossier interdit." };
+      const [dir, name] = findFile(rel);
+      fs[dir] = fs[dir].filter((n) => n !== name);
+      (fs[target] = fs[target] || []).push(name);
+      prune();
+      return { rel: `${target}/${name}`, folder: target, ...tree() };
+    },
+    verify_restore: async (rel, folder) => {
+      const [dir, name] = findFile(rel);
+      fs[dir] = fs[dir].filter((n) => n !== name);
+      (fs[folder] = fs[folder] || []).push(name);
+      return { rel: `${folder}/${name}`, ...tree() };
+    },
+    verify_delete: async (rel) => { const [dir, name] = findFile(rel); fs[dir] = fs[dir].filter((n) => n !== name); prune(); return { ok: true, ...tree() }; },
+    verify_create: async (name) => { name = name.toUpperCase(); if (fs[name]) return { error: `Le dossier « ${name} » existe déjà.` }; fs[name] = []; return { name, ...tree() }; },
+    verify_delete_folder: async (rel) => { delete fs[rel]; return { ok: true, ...tree() }; },
+    verify_open_file: async () => true,
+    montage_numbers: async () => Object.keys(fs).filter((k) => !k.startsWith("_") && !k.includes("/")).sort(nk).map((n) => ({ name: n, path: `/Users/maxime/Rallyes/Tri ES1/${n}`, count: fs[n].length })),
+    montage_clips: async (path) => { const n = path.split("/").pop(); return { name: n, output: `/Users/maxime/Rallyes/Tri ES1/_MONTAGES/${n}.mp4`, clips: (fs[n] || []).map((name, i) => ({ name, path: `${path}/${name}`, duration: 14 + i * 7, thumb: scene(n) })) }; },
+    montage_pick_folder: async () => null,
+    montage_pick_logo: async () => ({ path: "/x/logo.png", name: "logo-ecurie.png", preview: svg("LOGO", "#c43b2f") }),
+    montage_logo_preview: async () => null,
+    montage_pick_output: async (c) => c,
+    start_montage: async (p) => { queue = []; running = true; t0 = performance.now(); (async () => {
+      queue.push({ type: "auto_start", total: p.clips.length });
+      for (let i = 0; i < p.clips.length; i++) { queue.push({ type: "auto_step", index: i + 1, total: p.clips.length, message: `Analyse ${i + 1}/${p.clips.length} : ${p.clips[i].split("/").pop()}` }); await wait(900); }
+      queue.push({ type: "auto_step", message: "Assemblage final…" }); await wait(700);
+      queue.push({ type: "auto_done", ok: true, output: p.output }); queue.push({ type: "all_done" }); running = false; })(); return { ok: true }; },
+    reveal: async () => true,
+    open_logs: async () => true,
+    count_media: async (folder, mode) => (folder ? (mode === "photo" ? 0 : 142) : null),
+
+    bootstrap: async () => ({
+      license_required: true,
+      license: q.has("login") ? { valid: false } : lic,
+      demo_login: true,
+      first_run: false,
+      settings: {
+        mode: "video", input_dir: "/Users/maxime/Rallyes/Mont-Blanc 2026/ES1", output_dir: "/Users/maxime/Rallyes/Tri ES1",
+        model_file: "apex-2.pt", target_fps: "0", video_output: true, move: false, resume: true,
+        startlist_path: "", startlist_name: "", startlist_strict: false,
+        adv: { yolo_imgsz: "960", top_k_candidates: "30", yolo_conf: "0.20", ocr_min_confidence: "0.20", sharpness_min: "15", min_distinct_frames: "2" },
+        early_accept: false, fast_variants: false, enable_detection: false, debug: false,
+        multi_passage: false, passage_gap: "2.0", passage_min_frames: "2", video_margin: "5.0",
+        review_after: false, review_model: "",
+        tours_seen: q.has("tour") ? {} : { tri: true, verifier: true, "verifier-start": true, montage: true, aide: true },
+        montage: { rallye: "Rallye du Mont-Blanc", date: "12 septembre 2026", monteur: "Maxime", logo: "", logo_name: "", margin: "2", intro_max: "7" },
+      },
+      models: [{ file: "apex-2.pt", label: "Apex 2" }, { file: "apex-2-nano.pt", label: "Apex 2 Nano" }],
+      ai_models: ["Gemini 2.5 Flash", "Gemini 2.5 Pro"],
+      ai_default: "Gemini 2.5 Flash",
+      has_ai_key: true,
+      presets: ["Rapide", "Équilibré", "Précis"],
+      site_url: "https://lincea.ai",
+      platform: "darwin",
+    }),
+    machine: async () => { await wait(300); return { gpu: "mps", preset: "Équilibré", why: "GPU Apple MPS détecté", ram_gb: 16, preset_values: { yolo_imgsz: "960", top_k_candidates: "30" } }; },
+    login: async (email) => { await wait(400); return email ? { license: { ...lic, email } } : { error: "Identifiants invalides." }; },
+    logout: async () => ({ license: { valid: false } }),
+    save_settings: async () => true,
+    models: async () => [],
+    estimate: async (imgsz, mode) => `≈ ${Math.round(12 * (imgsz / 960))} s par ${mode === "photo" ? "photo" : "vidéo"} (mesuré)`,
+    preset: async (name) => ({ Rapide: { yolo_imgsz: "512", top_k_candidates: "16" }, "Équilibré": { yolo_imgsz: "960", top_k_candidates: "30" }, "Précis": { yolo_imgsz: "1280", top_k_candidates: "40" } })[name],
+    pick_folder: async () => "/Users/maxime/Rallyes/Choisi",
+    pick_startlist: async () => ({ path: "/tmp/startlist.csv", name: "engages-mont-blanc.pdf", count: 112 }),
+    open_folder: async () => true,
+    open_url: async () => true,
+    start_sort: async (s) => { queue = []; running = true; stopped = false; t0 = performance.now(); simulate(s.mode); return { ok: true }; },
+    start_review: async () => ({ error: "Démo : review IA non simulée." }),
+    stop: async () => { stopped = true; return true; },
+    poll: async () => { const events = queue; queue = []; return { running, events, elapsed: running || events.length ? (performance.now() - t0) / 1000 : 0 }; },
+  };
+})();

@@ -1,0 +1,3 @@
+Inter (Rasmus Andersson) et JetBrains Mono (JetBrains) : SIL Open Font License 1.1.
+https://openfontlicense.org — fichiers latin issus de Google Fonts, embarques pour
+que l'application fonctionne hors ligne.

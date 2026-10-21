@@ -1,0 +1,4 @@
+# Moteur (YOLO, PaddleOCR, ffmpeg...) : memes dependances que l'app actuelle.
+-r ../classifier/src/requirements.txt
+# Fenetre native + navigateur systeme (WKWebView sur Mac, WebView2 sous Windows).
+pywebview==6.2.1

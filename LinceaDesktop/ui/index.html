@@ -1,0 +1,634 @@
+<!doctype html>
+<html lang="fr" data-sport="rallye">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lincea</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body data-view="loading" data-mode="video">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <clipPath id="lx-eye"><path d="M9.6 25.4C14 17.4 28.8 15.2 37.6 22.3 31.6 30.2 17.4 31.8 9.6 25.4Z"/></clipPath>
+  </defs>
+  <symbol id="lynx" viewBox="0 0 48 48">
+    <g fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M4 14.5V9.5A5.5 5.5 0 0 1 9.5 4h5"/><path d="M33.5 4h5A5.5 5.5 0 0 1 44 9.5v5"/>
+      <path d="M44 33.5v5a5.5 5.5 0 0 1-5.5 5.5h-5"/><path d="M14.5 44h-5A5.5 5.5 0 0 1 4 38.5v-5"/>
+    </g>
+    <path d="M9.6 25.4C14 17.4 28.8 15.2 37.6 22.3 31.6 30.2 17.4 31.8 9.6 25.4Z" fill="#fff"/>
+    <g clip-path="url(#lx-eye)">
+      <circle cx="23.7" cy="23.5" r="6.7" style="fill:var(--iris)"/>
+      <ellipse cx="23.7" cy="23.5" rx="1.3" ry="5.1" fill="#1C1C1E"/>
+      <circle cx="26.1" cy="21.1" r="1.25" fill="#fff"/>
+    </g>
+    <g fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9.6 25.4C14 17.4 28.8 15.2 37.6 22.3 31.6 30.2 17.4 31.8 9.6 25.4Z"/>
+      <path d="M37.6 22.3 42.6 18.7"/><path d="M9.6 25.4 7 28.2"/>
+    </g>
+  </symbol>
+  <symbol id="i-folder" viewBox="0 0 16 16"><path d="M1.75 4.25a1 1 0 0 1 1-1h3.4l1.5 1.6h5.6a1 1 0 0 1 1 1v6.4a1 1 0 0 1-1 1H2.75a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 16 16"><rect x="1.75" y="2.5" width="5" height="4" rx="1"/><rect x="9.25" y="9.5" width="5" height="4" rx="1"/><path d="M4.25 6.5v3.5a1.5 1.5 0 0 0 1.5 1.5h3.5M7.5 10l1.75 1.5L7.5 13"/></symbol>
+  <symbol id="i-check" viewBox="0 0 16 16"><path d="M3.2 8.4 6.4 11.4 12.8 4.6"/></symbol>
+  <symbol id="i-film" viewBox="0 0 16 16"><rect x="1.75" y="3" width="12.5" height="10" rx="1.5"/><path d="M4.75 3v10M11.25 3v10M1.75 6.3h3M1.75 9.7h3M11.25 6.3h3M11.25 9.7h3"/></symbol>
+  <symbol id="i-help" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6.25"/><path d="M6.2 6.2a1.9 1.9 0 1 1 2.6 1.75c-.5.2-.8.6-.8 1.15v.4M8 11.5v.1"/></symbol>
+  <symbol id="i-warn" viewBox="0 0 16 16"><path d="M8 2.2 14.3 13H1.7z"/><path d="M8 6.5v3M8 11.4v.1"/></symbol>
+  <symbol id="i-play" viewBox="0 0 16 16"><path d="M4.5 2.75v10.5L13 8z"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 16 16"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></symbol>
+  <symbol id="i-out" viewBox="0 0 16 16"><path d="M6 3.5h6.5V10M12.5 3.5 4 12"/></symbol>
+  <symbol id="i-list" viewBox="0 0 16 16"><path d="M5.5 4h8M5.5 8h8M5.5 12h8M2.5 4h.1M2.5 8h.1M2.5 12h.1"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 16 16"><path d="M8 1.75 9.3 6.7 14.25 8 9.3 9.3 8 14.25 6.7 9.3 1.75 8 6.7 6.7z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3v10M3 8h10"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 16 16"><path d="M2.75 4.25h10.5M6.25 4.25V2.75h3.5v1.5M4 4.25l.6 9h6.8l.6-9M6.6 6.75v4.5M9.4 6.75v4.5"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 16 16"><path d="M5.5 3.5 2.5 6.5l3 3"/><path d="M2.5 6.5h7a4 4 0 0 1 0 8H7"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 16 16"><path d="M13.25 8a5.25 5.25 0 1 1-1.54-3.71"/><path d="M13.25 2.75v3h-3"/></symbol>
+  <symbol id="i-empty" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.75"/><path d="M4 12 12 4"/></symbol>
+  <symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.25"/><path d="M10.25 10.25 13.5 13.5"/></symbol>
+  <symbol id="i-grip" viewBox="0 0 16 16"><path d="M6 3.5h.1M10 3.5h.1M6 8h.1M10 8h.1M6 12.5h.1M10 12.5h.1" stroke-width="2.2"/></symbol>
+  <symbol id="i-up" viewBox="0 0 16 16"><path d="M4 10 8 6l4 4"/></symbol>
+  <symbol id="i-down2" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></symbol>
+  <symbol id="i-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.25 7V5a2.75 2.75 0 0 1 5.5 0v2"/></symbol>
+</svg>
+
+<!-- ═════════ Chargement ═════════ -->
+<div class="boot" id="boot">
+  <svg class="boot-logo" aria-hidden="true"><use href="#lynx"/></svg>
+</div>
+
+<!-- ═════════ Connexion ═════════ -->
+<main class="authv" id="auth" hidden>
+  <div class="auth-card frag">
+    <div class="fbody">
+      <div class="auth-brand">
+        <svg class="logo" aria-hidden="true"><use href="#lynx"/></svg>
+        <span>Lincea</span>
+      </div>
+      <h1 class="auth-h">Connexion</h1>
+      <p class="muted auth-sub">Avec le compte créé sur lincea.ai.</p>
+      <form id="login-form" class="auth-form" novalidate>
+        <div class="fld">
+          <label for="login-email">E-mail</label>
+          <input id="login-email" type="email" autocomplete="username" required>
+        </div>
+        <div class="fld">
+          <label for="login-pwd">Mot de passe</label>
+          <input id="login-pwd" type="password" autocomplete="current-password" required>
+        </div>
+        <p class="form-err" id="login-err" role="alert"></p>
+        <button class="btn primary wide" id="login-btn" type="submit">Se connecter</button>
+      </form>
+      <p class="auth-links">
+        <a href="#" class="link" data-site="fr/signup">Créer un compte</a>
+        <a href="#" class="link" data-site="fr/reset-password">Mot de passe oublié ?</a>
+      </p>
+      <p class="hint" id="login-demo" hidden>Mode démo : n'importe quel identifiant fonctionne.</p>
+    </div>
+  </div>
+</main>
+
+<!-- ═════════ Application ═════════ -->
+<div class="shell" id="app" hidden>
+  <aside class="side">
+    <div class="side-brand">
+      <svg class="logo" aria-hidden="true"><use href="#lynx"/></svg>
+      <span>Lincea</span>
+    </div>
+    <nav class="side-nav" aria-label="Étapes">
+      <p class="sh">Étapes</p>
+      <button class="srow" data-page="tri" aria-current="page">
+        <svg class="ic" aria-hidden="true"><use href="#i-sort"/></svg><span class="sl">Trier</span><kbd>1</kbd>
+      </button>
+      <button class="srow" data-page="verifier">
+        <svg class="ic" aria-hidden="true"><use href="#i-check"/></svg><span class="sl">Vérifier</span><kbd>2</kbd>
+      </button>
+      <button class="srow" data-page="montage" id="nav-montage">
+        <svg class="ic" aria-hidden="true"><use href="#i-film"/></svg><span class="sl">Monter</span>
+        <svg class="ic lock" aria-hidden="true"><use href="#i-lock"/></svg><kbd>3</kbd>
+      </button>
+      <div class="side-sep"></div>
+      <button class="srow" data-page="aide">
+        <svg class="ic" aria-hidden="true"><use href="#i-help"/></svg><span class="sl">Aide</span>
+      </button>
+    </nav>
+    <div class="side-run" id="side-run" hidden>
+      <span class="dot"></span><span id="side-run-t">Tri en cours</span>
+    </div>
+    <div class="account" id="account">
+      <div class="avatar" id="acc-avatar" aria-hidden="true"></div>
+      <div class="acc-txt">
+        <b id="acc-email"></b>
+        <span id="acc-plan"></span>
+      </div>
+      <button class="btn sm ghost" id="logout" type="button">Se déconnecter</button>
+    </div>
+  </aside>
+
+  <main class="main">
+    <!-- ───── Page Trier ───── -->
+    <section class="page" id="page-tri" aria-labelledby="tri-h">
+      <header class="phead">
+        <div>
+          <h1 id="tri-h">Trier les vidéos</h1>
+          <p class="psub" id="mode-hint">Chaque vidéo est rangée dans le dossier de son numéro.</p>
+        </div>
+        <div class="seg" role="group" aria-label="Type de fichiers">
+          <button type="button" data-mode="video" aria-pressed="true">Vidéos</button>
+          <button type="button" data-mode="photo" aria-pressed="false">Photos</button>
+        </div>
+      </header>
+
+      <div class="tri">
+        <form class="settings" id="settings" novalidate>
+          <div class="scroll">
+            <section class="frag sect" id="sec-files">
+              <div class="fbar"><span class="t"><span class="step" id="step-1">1</span>Où sont les fichiers ?</span><span class="chip need" id="chip-1">À remplir</span></div>
+              <div class="fbody rows">
+                <div class="fld">
+                  <label for="in-dir" id="in-label">Vidéos à trier</label>
+                  <div class="pick">
+                    <input id="in-dir" name="input_dir" spellcheck="false" placeholder="Choisis le dossier des vidéos à trier" data-required>
+                    <button type="button" class="btn soft" data-browse="in-dir"><svg class="ic"><use href="#i-folder"/></svg>Parcourir</button>
+                  </div>
+                  <span class="hint found" id="in-count"></span>
+                </div>
+                <div class="fld">
+                  <label for="out-dir">Dossier de sortie</label>
+                  <div class="pick">
+                    <input id="out-dir" name="output_dir" spellcheck="false" placeholder="Choisis où ranger le résultat" data-required>
+                    <button type="button" class="btn soft" data-browse="out-dir"><svg class="ic"><use href="#i-folder"/></svg>Parcourir</button>
+                    <button type="button" class="btn icon" id="open-out" title="Ouvrir le dossier de sortie" aria-label="Ouvrir le dossier de sortie"><svg class="ic"><use href="#i-out"/></svg></button>
+                  </div>
+                  <span class="hint">Un dossier par numéro y sera créé. Choisis de préférence un dossier vide.</span>
+                </div>
+                <div class="fld">
+                  <label for="model">Modèle de détection</label>
+                  <select id="model" name="model_file"></select>
+                </div>
+                <div class="checks tiles">
+                  <label class="chk tile"><input type="checkbox" name="resume"><span><b>Reprendre si interrompu</b><small>saute les fichiers déjà triés</small></span></label>
+                  <label class="chk tile warn"><input type="checkbox" name="move"><span><b>Déplacer les originaux</b><small>au lieu de les copier</small></span></label>
+                </div>
+              </div>
+            </section>
+
+            <section class="frag sect" id="sec-list">
+              <div class="fbar"><span class="t"><span class="step opt" id="step-2">2</span>Liste des engagés</span><span class="chip" id="chip-2">Facultatif</span></div>
+              <div class="fbody rows">
+                <p class="lead-t">La liste officielle des numéros aide Lincea à trancher entre deux lectures proches (13 ou 18 ?) et confirme les bons numéros.</p>
+                <div class="sl-row">
+                  <button type="button" class="btn soft" id="sl-pick"><svg class="ic"><use href="#i-list"/></svg>Importer une liste…</button>
+                  <span class="sl-name" id="sl-name">Aucune liste</span>
+                  <button type="button" class="btn sm ghost" id="sl-clear" hidden>Retirer</button>
+                </div>
+                <label class="chk line"><input type="checkbox" name="startlist_strict"><span><b>Mode strict</b><small>ignorer les numéros absents de la liste — seulement si elle est complète</small></span></label>
+              </div>
+            </section>
+
+            <p class="group-h" id="sec-options">Options <span>facultatif · les réglages par défaut conviennent dans la plupart des cas</span></p>
+
+            <details class="frag sect v-only" id="multi-box">
+              <summary class="fbar"><span class="t"><svg class="ic chev"><use href="#i-chev"/></svg>Plusieurs voitures par vidéo</span><span class="chip" id="sum-multi"></span></summary>
+              <div class="fbody rows">
+                <label class="chk line"><input type="checkbox" name="multi_passage"><span><b>Détecter plusieurs voitures dans une même vidéo</b><small>pour une caméra fixe : un clip par voiture, rangé dans le dossier de son numéro</small></span></label>
+                <div class="grid3">
+                  <div class="fld"><label for="gap">Écart entre passages</label><div class="unit"><input id="gap" name="passage_gap" inputmode="decimal"><span>s</span></div><span class="hint">sans voiture entre deux passages</span></div>
+                  <div class="fld"><label for="pmin">Images mini</label><div class="unit"><input id="pmin" name="passage_min_frames" inputmode="numeric"><span>img</span></div><span class="hint">en dessous, détection ignorée</span></div>
+                  <div class="fld"><label for="margin">Marge des clips</label><div class="unit"><input id="margin" name="video_margin" inputmode="decimal"><span>s</span></div><span class="hint">gardée avant et après</span></div>
+                </div>
+              </div>
+            </details>
+
+            <details class="frag sect" id="adv-box">
+              <summary class="fbar"><span class="t"><svg class="ic chev"><use href="#i-chev"/></svg>Paramètres avancés</span><span class="chip" id="sum-adv"></span></summary>
+              <div class="fbody rows">
+                <div class="sub-block">
+                  <p class="sub-h">Préréglage</p>
+                  <div class="preset-row">
+                    <div class="seg" role="group" aria-label="Préréglages" id="presets"></div>
+                    <button type="button" class="btn sm soft" id="auto-detect">Adapter à cette machine</button>
+                  </div>
+                  <p class="hint" id="detect-info">Détection de la machine…</p>
+                </div>
+                <div class="sub-block">
+                  <p class="sub-h">Détection et lecture</p>
+                  <div class="grid2">
+                    <div class="fld"><label for="a-imgsz">Résolution de détection</label><div class="unit"><input id="a-imgsz" data-adv="yolo_imgsz" inputmode="numeric"><span>px</span></div><span class="hint">plus haut : voit les voitures lointaines, plus lent</span></div>
+                    <div class="fld v-only"><label for="a-topk">Zones lues par passage</label><input id="a-topk" data-adv="top_k_candidates" inputmode="numeric"><span class="hint">plus haut : plus sûr, plus lent</span></div>
+                    <div class="fld"><label for="a-yconf">Confiance détection mini</label><input id="a-yconf" data-adv="yolo_conf" inputmode="decimal"><span class="hint">entre 0 et 1 ; en dessous, zone ignorée</span></div>
+                    <div class="fld"><label for="a-oconf">Confiance lecture mini</label><input id="a-oconf" data-adv="ocr_min_confidence" inputmode="decimal"><span class="hint">entre 0 et 1 ; en dessous, lecture ignorée</span></div>
+                    <div class="fld"><label for="a-sharp">Netteté mini</label><input id="a-sharp" data-adv="sharpness_min" inputmode="decimal"><span class="hint">images plus floues écartées</span></div>
+                    <div class="fld v-only"><label for="a-frames">Images mini pour être sûr</label><input id="a-frames" data-adv="min_distinct_frames" inputmode="numeric"><span class="hint">sinon le fichier va « à vérifier »</span></div>
+                  </div>
+                </div>
+                <div class="sub-block">
+                  <p class="sub-h">Vitesse</p>
+                  <div class="checks col">
+                    <label class="chk line v-only"><input type="checkbox" name="early_accept"><span><b>Arrêt anticipé</b><small>arrête de lire une voiture dès que son numéro est évident</small></span></label>
+                    <label class="chk line"><input type="checkbox" name="fast_variants"><span><b>Variantes de lecture réduites</b><small>2 lectures par image au lieu de 4 : plus rapide, un peu moins sûr</small></span></label>
+                    <label class="chk line"><input type="checkbox" name="enable_detection"><span><b>Détection de texte</b><small>mode de lecture alternatif, plus lent — laisse décoché sauf avis contraire</small></span></label>
+                    <label class="chk line"><input type="checkbox" name="debug"><span><b>Mode diagnostic</b><small>enregistre les images de chaque étape dans _DEBUG</small></span></label>
+                  </div>
+                </div>
+              </div>
+            </details>
+
+            <section class="frag sect" id="sec-review">
+              <div class="fbar"><span class="t"><svg class="ic acc"><use href="#i-spark"/></svg>Review IA</span><span class="chip" id="review-note"></span></div>
+              <div class="fbody rows">
+                <label class="chk line"><input type="checkbox" name="review_after"><span><b>Relire les cas douteux avec l'IA après le tri</b><small>quand l'IA lit le même numéro, le fichier sort tout seul de « à vérifier »</small></span></label>
+                <div class="fld narrow">
+                  <label for="review-model">Modèle IA</label>
+                  <select id="review-model" name="review_model"></select>
+                </div>
+              </div>
+            </section>
+          </div>
+
+          <ul class="ready" id="ready" aria-live="polite"></ul>
+          <div class="actions">
+            <button type="submit" class="btn primary go" id="start"><svg class="ic fill"><use href="#i-play"/></svg><span id="start-t">Lancer le tri</span></button>
+            <button type="button" class="btn" id="stop" disabled><svg class="ic"><use href="#i-stop"/></svg>Arrêter</button>
+          </div>
+          <p class="form-err" id="start-err" role="alert"></p>
+        </form>
+
+        <section class="frag run" id="run" aria-label="Exécution" data-state="idle">
+          <div class="fbar">
+            <span class="t" id="run-title">Exécution</span>
+            <span class="mono timer" id="timer">00:00</span>
+          </div>
+          <div class="run-head">
+            <div class="progress" aria-hidden="true"><i id="bar"></i></div>
+            <div class="statusline">
+              <span id="status">Prêt.</span>
+              <span class="mono muted" id="count"></span>
+            </div>
+            <div class="stats">
+              <div class="stat ok"><b id="s-ok">0</b><span>classés fiables</span></div>
+              <div class="stat warn"><b id="s-doubt">0</b><span>à vérifier</span></div>
+              <div class="stat dim"><b id="s-none">0</b><span>sans numéro lisible</span></div>
+              <div class="stat bad"><b id="s-err">0</b><span>erreurs</span></div>
+            </div>
+          </div>
+          <div class="log-wrap">
+            <ol class="log" id="log" aria-live="off"></ol>
+            <p class="log-empty" id="log-empty">Le journal du tri s'affichera ici.</p>
+          </div>
+          <div class="run-foot">
+            <button type="button" class="btn sm soft" id="goto-verify"><svg class="ic"><use href="#i-check"/></svg>Vérifier ce dossier</button>
+            <button type="button" class="btn sm soft" id="review-now"><svg class="ic"><use href="#i-spark"/></svg>Lancer la review IA</button>
+          </div>
+        </section>
+      </div>
+    </section>
+
+    <!-- ───── Pages à venir ───── -->
+    <section class="page" id="page-verifier" hidden aria-labelledby="v-h">
+      <header class="phead">
+        <div class="v-title">
+          <h1 id="v-h">Vérifier</h1>
+          <p class="psub mono" id="v-root">Aucun dossier ouvert</p>
+        </div>
+        <div class="v-head">
+          <span class="todo" id="v-todo" hidden></span>
+          <button type="button" class="btn sm ghost" id="v-refresh" title="Relire le dossier"><svg class="ic"><use href="#i-refresh"/></svg>Actualiser</button>
+          <button type="button" class="btn sm soft" id="v-pick"><svg class="ic"><use href="#i-folder"/></svg>Ouvrir un dossier…</button>
+        </div>
+      </header>
+
+      <div class="ves" id="v-start">
+        <div class="ves-in">
+          <div class="ves-art" aria-hidden="true">
+            <div class="ves-win">
+              <div class="ves-side">
+                <i class="w warn"><b></b>À vérifier<em>3</em></i>
+                <i class="w sub cur"><b></b>12<em>2</em></i>
+                <i class="w sub"><b></b>71<em>1</em></i>
+                <i class="w"><b></b>7<em>4</em></i>
+                <i class="w"><b></b>45<em>2</em></i>
+              </div>
+              <div class="ves-grid">
+                <span class="t pick"><i>12</i></span><span class="t"><i>12</i></span>
+                <span class="t"><i>71</i></span><span class="t dim"></span>
+              </div>
+              <div class="ves-detail">
+                <span class="v"><i>12</i></span>
+                <span class="ok">✓ C'est bien le 12</span>
+                <span class="in"></span>
+              </div>
+            </div>
+          </div>
+          <h2>Ouvre le résultat d'un tri</h2>
+          <p class="muted">Les fichiers dont Lincea n'est pas sûr attendent dans « À vérifier ». Confirme-les d'une touche : le compteur descend jusqu'à zéro.</p>
+          <div class="v-start-btns">
+            <button type="button" class="btn primary" id="v-last" hidden><svg class="ic"><use href="#i-sort"/></svg><span>Ouvrir le dernier tri</span></button>
+            <button type="button" class="btn soft" id="v-pick2"><svg class="ic"><use href="#i-folder"/></svg>Choisir un dossier…</button>
+          </div>
+          <p class="hint mono" id="v-last-path"></p>
+          <ol class="ves-steps">
+            <li><span class="step">1</span><b>Ouvre</b> le dossier de sortie d'un tri</li>
+            <li><span class="step">2</span><b>Confirme</b> avec <kbd>C</kbd> ou tape le bon numéro</li>
+            <li><span class="step done"></span><b>Termine</b> quand tout est vérifié</li>
+          </ol>
+        </div>
+      </div>
+
+      <div class="verif" id="v-main" hidden>
+        <aside class="frag v-tree">
+          <div class="fbar"><span class="t">Dossiers</span><button type="button" class="btn sm soft" id="v-new"><svg class="ic"><use href="#i-plus"/></svg>Dossier</button></div>
+          <div class="v-filter"><svg class="ic"><use href="#i-search"/></svg><input id="v-filter" placeholder="Chercher un numéro" spellcheck="false" autocomplete="off"></div>
+          <nav class="v-folders" id="v-folders" aria-label="Dossiers"></nav>
+        </aside>
+
+        <section class="frag v-files">
+          <div class="fbar"><span class="t" id="v-folder-t">Choisis un dossier</span><span class="v-fbar-r"><span id="v-folder-n"></span><button type="button" class="btn sm soft" id="v-mount" hidden><svg class="ic"><use href="#i-film"/></svg>Monter ce numéro</button></span></div>
+          <div class="v-grid" id="v-grid" role="listbox" aria-label="Fichiers" tabindex="0"></div>
+          <div class="v-files-empty" id="v-files-empty">
+            <p id="v-files-msg">Choisis un dossier à gauche.</p>
+            <button type="button" class="btn sm ghost danger-t" id="v-del-folder" hidden><svg class="ic"><use href="#i-trash"/></svg>Supprimer ce dossier vide</button>
+          </div>
+        </section>
+
+        <section class="frag v-detail" id="v-detail">
+          <div class="v-media" id="v-media">
+            <p class="v-media-empty">Choisis un fichier.</p>
+          </div>
+          <div class="v-info" id="v-info" hidden>
+            <div class="v-read">
+              <div class="v-crop" id="v-crop"></div>
+              <div class="v-read-t">
+                <span class="k">Lincea a lu</span>
+                <b class="mono" id="v-read-n">—</b>
+                <span class="hint mono" id="v-file-n"></span>
+              </div>
+            </div>
+            <div class="v-act">
+              <button type="button" class="btn ok wide" id="v-confirm" hidden><svg class="ic"><use href="#i-check"/></svg><span id="v-confirm-t">C'est bien le 12</span><kbd>C</kbd></button>
+              <form class="v-move" id="v-move-form" autocomplete="off">
+                <label for="v-target" id="v-target-l">Ranger dans</label>
+                <div class="pick">
+                  <input id="v-target" class="mono big" list="v-numbers" placeholder="numéro ou dossier, ex. 42 ou 09TRD" spellcheck="false" maxlength="40">
+                  <button type="submit" class="btn primary" id="v-move">Ranger<kbd>Entrée</kbd></button>
+                </div>
+                <datalist id="v-numbers"></datalist>
+              </form>
+              <div class="v-act-row">
+                <button type="button" class="btn sm soft" id="v-nocar"><svg class="ic"><use href="#i-empty"/></svg>Aucune voiture<kbd>N</kbd></button>
+                <button type="button" class="btn sm ghost" id="v-play"><svg class="ic"><use href="#i-out"/></svg>Lecteur</button>
+                <button type="button" class="btn sm ghost danger-t" id="v-delete"><svg class="ic"><use href="#i-trash"/></svg>Supprimer</button>
+              </div>
+            </div>
+            <p class="v-toast" id="v-toast" role="status"></p>
+          </div>
+          <p class="v-keys"><kbd>↑</kbd><kbd>↓</kbd> dossier · <kbd>←</kbd><kbd>→</kbd> fichier · <kbd>Espace</kbd> lecture · <kbd>⇧</kbd><kbd>←</kbd><kbd>→</kbd> ± 2 s</p>
+        </section>
+      </div>
+    </section>
+
+    <section class="page" id="page-montage" hidden aria-labelledby="m-h">
+      <header class="phead">
+        <div>
+          <h1 id="m-h">Monter</h1>
+          <p class="psub">Un film par numéro : chaque clip est coupé au passage de la voiture, puis tout est assemblé.</p>
+        </div>
+      </header>
+
+      <div class="frag v-start" id="m-locked" hidden>
+        <div class="fbody">
+          <svg class="v-start-ic" aria-hidden="true"><use href="#i-lock"/></svg>
+          <h2>Le montage est inclus dans la formule Studio</h2>
+          <p class="muted">Passe à Studio depuis ton espace sur lincea.ai : la page se débloque dès la prochaine connexion.</p>
+          <div class="v-start-btns"><a href="#" class="btn primary" data-site="fr/account">Voir les formules</a></div>
+        </div>
+      </div>
+
+      <div class="mont" id="m-main">
+        <section class="frag m-clips">
+          <div class="fbar"><span class="t"><span class="step" id="m-step-1">1</span>Les clips</span><span class="chip" id="m-chip-1"></span></div>
+          <div class="m-src">
+            <div class="fld">
+              <label for="m-number">Numéro du dernier tri</label>
+              <select id="m-number"></select>
+            </div>
+            <button type="button" class="btn soft" id="m-pick"><svg class="ic"><use href="#i-folder"/></svg>Autre dossier…</button>
+          </div>
+          <ol class="m-list" id="m-list"></ol>
+          <div class="v-files-empty" id="m-empty">
+            <p id="m-empty-t">Choisis un numéro ou un dossier de clips.</p>
+          </div>
+          <div class="m-foot">
+            <span id="m-total"></span>
+            <button type="button" class="btn sm ghost" id="m-restore" hidden><svg class="ic"><use href="#i-undo"/></svg>Remettre tous les clips</button>
+          </div>
+        </section>
+
+        <div class="m-side">
+          <section class="frag">
+            <div class="fbar"><span class="t"><span class="step opt" id="m-step-2">2</span>Carte de présentation</span><span class="chip">sur le début du 1er clip</span></div>
+            <div class="fbody">
+              <div class="m-card" id="m-card" aria-label="Aperçu de la carte de présentation">
+                <img id="m-card-bg" alt="">
+                <div class="m-card-in">
+                  <img id="m-card-logo" alt="" hidden>
+                  <b id="m-card-rallye">Nom du rallye</b>
+                  <span id="m-card-date"></span>
+                  <span class="m-card-crew" id="m-card-pilote"></span>
+                  <span class="m-card-crew" id="m-card-copilote"></span>
+                  <span class="m-card-by" id="m-card-monteur"></span>
+                </div>
+              </div>
+              <div class="grid2 m-fields" id="m-fields">
+                <div class="fld full"><label for="m-rallye">Rallye</label><input id="m-rallye" data-meta="rallye" placeholder="ex. Rallye du Mont-Blanc"></div>
+                <div class="fld"><label for="m-date">Date</label><input id="m-date" data-meta="date" placeholder="ex. 12 septembre 2026"></div>
+                <div class="fld"><label for="m-monteur">Monteur</label><input id="m-monteur" data-meta="monteur" placeholder="ton nom"></div>
+                <div class="fld"><label for="m-pilote">Pilote</label><input id="m-pilote" data-meta="pilote"></div>
+                <div class="fld"><label for="m-copilote">Copilote</label><input id="m-copilote" data-meta="copilote"></div>
+                <div class="fld full">
+                  <span class="lbl-t">Logo <small>facultatif</small></span>
+                  <div class="sl-row">
+                    <button type="button" class="btn soft" id="m-logo"><svg class="ic"><use href="#i-plus"/></svg>Choisir un logo…</button>
+                    <span class="sl-name" id="m-logo-n">Aucun logo</span>
+                    <button type="button" class="btn sm ghost" id="m-logo-x" hidden>Retirer</button>
+                  </div>
+                </div>
+              </div>
+              <p class="hint">Rallye, date, monteur et logo sont gardés d'un numéro à l'autre ; pilote et copilote changent à chaque film.</p>
+            </div>
+          </section>
+
+          <details class="frag" id="m-cut">
+            <summary class="fbar"><span class="t"><svg class="ic chev"><use href="#i-chev"/></svg>Découpe</span><span class="chip" id="m-sum-cut"></span></summary>
+            <div class="fbody grid2">
+              <div class="fld"><label for="m-margin">Marge avant / après <small>s</small></label><input id="m-margin" data-mset="margin" inputmode="decimal"><span class="hint">gardée autour du passage de la voiture</span></div>
+              <div class="fld"><label for="m-intro">Présentation max <small>s</small></label><input id="m-intro" data-mset="intro_max" inputmode="decimal"><span class="hint">début du 1er clip, avant l'arrivée de la voiture</span></div>
+            </div>
+          </details>
+
+          <section class="frag">
+            <div class="fbar"><span class="t"><span class="step" id="m-step-3">3</span>Export</span><span class="chip" id="m-chip-3"></span></div>
+            <div class="fbody">
+              <div class="fld">
+                <label for="m-out">Fichier du montage</label>
+                <div class="pick">
+                  <input id="m-out" spellcheck="false" placeholder="Choisis où enregistrer le film">
+                  <button type="button" class="btn soft" id="m-out-pick"><svg class="ic"><use href="#i-folder"/></svg>Changer…</button>
+                </div>
+              </div>
+              <div class="m-run" id="m-run" hidden>
+                <div class="progress"><i id="m-bar"></i></div>
+                <div class="statusline"><span id="m-status"></span><span class="mono muted" id="m-timer"></span></div>
+                <ol class="log m-log" id="m-log"></ol>
+              </div>
+              <div class="m-done" id="m-done" hidden>
+                <span class="chip ok">Montage prêt</span>
+                <button type="button" class="btn sm soft" id="m-open"><svg class="ic"><use href="#i-play"/></svg>Regarder</button>
+                <button type="button" class="btn sm ghost" id="m-reveal"><svg class="ic"><use href="#i-out"/></svg>Afficher dans le dossier</button>
+              </div>
+              <p class="form-err" id="m-err" role="alert"></p>
+              <div class="actions">
+                <button type="button" class="btn primary go" id="m-go"><svg class="ic fill"><use href="#i-play"/></svg><span id="m-go-t">Créer le montage</span></button>
+                <button type="button" class="btn" id="m-stop" disabled><svg class="ic"><use href="#i-stop"/></svg>Arrêter</button>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <section class="page scroll" id="page-aide" hidden aria-labelledby="h-h">
+      <header class="phead">
+        <div><h1 id="h-h">Aide</h1><p class="psub">Bien démarrer avec Lincea, en trois étapes.</p></div>
+      </header>
+      <div class="help">
+        <div class="help-steps">
+          <button type="button" class="frag hstep" data-goto="tri"><span class="step">1</span><b>Trier</b><span>Choisis le dossier des vidéos et un dossier de sortie, puis lance le tri : un dossier est créé par numéro.</span><span class="go">Aller à Trier →</span></button>
+          <button type="button" class="frag hstep" data-goto="verifier"><span class="step">2</span><b>Vérifier</b><span>Confirme ou corrige les fichiers dont Lincea n'est pas sûr, une touche par fichier.</span><span class="go">Aller à Vérifier →</span></button>
+          <button type="button" class="frag hstep" data-goto="montage"><span class="step">3</span><b>Monter</b><span>Un film par numéro, coupé au passage de la voiture, avec une carte de présentation.</span><span class="go">Aller à Monter →</span></button>
+        </div>
+
+        <div class="help-grid">
+          <section class="frag">
+            <div class="fbar"><span class="t"><svg class="ic acc"><use href="#i-folder"/></svg>Où sont rangés les fichiers</span></div>
+            <table class="tbl">
+              <tr><th><span class="chip ok mono">12/</span></th><td>Numéro reconnu avec certitude. Rien à faire.</td></tr>
+              <tr><th><span class="chip need mono">_A_VERIFIER/12/</span></th><td>Numéro probable mais pas certain : confirme-le dans Vérifier.</td></tr>
+              <tr><th><span class="chip need mono">_A_VERIFIER/_ILLISIBLE/</span></th><td>Une voiture est visible mais son numéro n'a pas pu être lu.</td></tr>
+              <tr><th><span class="chip mono">_SANS_RESULTAT/</span></th><td>Aucune voiture détectée.</td></tr>
+              <tr><th><span class="chip acc mono">_MONTAGES/</span></th><td>Les films créés dans Monter.</td></tr>
+              <tr><th><span class="chip mono">_RECAP.csv</span></th><td>Tableau récapitulatif (Excel) : numéro, fichier, moment du passage.</td></tr>
+            </table>
+          </section>
+          <section class="frag">
+            <div class="fbar"><span class="t"><svg class="ic acc"><use href="#i-spark"/></svg>Raccourcis clavier</span></div>
+            <table class="tbl keys">
+              <tr><th><kbd class="mod">⌘</kbd><kbd>1</kbd> <kbd class="mod">⌘</kbd><kbd>2</kbd> <kbd class="mod">⌘</kbd><kbd>3</kbd></th><td>Trier, Vérifier, Monter</td></tr>
+              <tr><th><kbd>↑</kbd> <kbd>↓</kbd></th><td>Vérifier : dossier précédent / suivant</td></tr>
+              <tr><th><kbd>←</kbd> <kbd>→</kbd></th><td>Vérifier : fichier précédent / suivant</td></tr>
+              <tr><th><kbd>C</kbd></th><td>Confirmer le numéro proposé</td></tr>
+              <tr><th><kbd>0</kbd>…<kbd>9</kbd> puis <kbd>Entrée</kbd></th><td>Ranger sous le numéro tapé</td></tr>
+              <tr><th><kbd>N</kbd></th><td>Aucune voiture : vers « Sans résultat »</td></tr>
+              <tr><th><kbd>Espace</kbd> · <kbd>⇧</kbd><kbd>←</kbd><kbd>→</kbd></th><td>Lecture / pause · reculer ou avancer de 2 s</td></tr>
+              <tr><th><kbd>Suppr</kbd></th><td>Supprimer le fichier (avec confirmation)</td></tr>
+            </table>
+          </section>
+        </div>
+
+        <h2 class="help-h">Questions fréquentes</h2>
+        <div class="faq-list">
+            <details class="frag faq"><summary class="fbar"><span class="t"><svg class="ic chev"><use href="#i-chev"/></svg>Vidéos ou photos : quelle différence ?</span></summary><div class="fbody prose"><p>Choisis le mode en haut de la page <b>Trier</b>.</p><p><b>Vidéos</b> : Lincea lit le numéro sur de nombreuses images et garde celui qui revient le plus souvent. Plus la voiture reste à l'écran, plus le résultat est sûr.</p><p><b>Photos</b> : chaque photo est analysée seule, lue de plusieurs façons (contraste, noir et blanc…) ; le numéro est sûr quand ces lectures sont d'accord. Une photo avec plusieurs voitures est copiée dans le dossier de chaque numéro reconnu.</p></div></details>
+            <details class="frag faq"><summary class="fbar"><span class="t"><svg class="ic chev"><use href="#i-chev"/></svg>Comment Lincea décide qu'un numéro est sûr ?</span></summary><div class="fbody prose"><p>Un fichier va dans le dossier de son numéro (ex. <span class="mono">12</span>) quand le numéro est lu clairement : sur plusieurs images en vidéo, par plusieurs lectures concordantes en photo.</p><p>Sinon il attend dans <b>À vérifier</b> : mieux vaut te demander de confirmer que ranger un fichier au mauvais endroit. Avec une liste des engagés, un numéro absent de la liste reste toujours à vérifier.</p></div></details>
+            <details class="frag faq"><summary class="fbar"><span class="t"><svg class="ic chev"><use href="#i-chev"/></svg>Il y a beaucoup de fichiers « à vérifier »</span></summary><div class="fbody prose"><ol><li>Importe la <b>liste des engagés</b> (page Trier) : les numéros de la liste sont confirmés automatiquement.</li><li>Lance la <b>review IA</b> : quand l'IA lit le même numéro, le fichier sort tout seul de « À vérifier ».</li><li>Voitures petites ou lointaines : préréglage <b>Précis</b> dans les paramètres avancés.</li><li>Le reste se confirme vite dans <b>Vérifier</b> : une touche par fichier.</li></ol></div></details>
+            <details class="frag faq"><summary class="fbar"><span class="t"><svg class="ic chev"><use href="#i-chev"/></svg>Vérifier vite : la méthode</span></summary><div class="fbody prose"><ol><li>Ouvre <b>Vérifier</b> : le dernier tri s'ouvre sur le premier dossier à vérifier.</li><li>La vignette montre la zone du numéro lue par Lincea et la vidéo se lance à droite.</li><li>C'est bon : <kbd>C</kbd>. Sinon tape le bon numéro (ou un nom de dossier comme <span class="mono">09TRD</span>) puis <kbd>Entrée</kbd>. Pas de voiture : <kbd>N</kbd>.</li><li>Lincea passe tout seul au fichier suivant. Une erreur ? « Annuler » juste après.</li></ol><p>Le compteur en haut descend jusqu'à « Tout est vérifié ».</p></div></details>
+            <details class="frag faq"><summary class="fbar"><span class="t"><svg class="ic chev"><use href="#i-chev"/></svg>Une vidéo filme plusieurs voitures (caméra fixe)</span></summary><div class="fbody prose"><p>Par défaut, une vidéo = une voiture. Si ta caméra en filme plusieurs, ouvre <b>Plusieurs voitures par vidéo</b> et coche l'option : Lincea crée un clip par voiture, rangé dans le dossier de son numéro, même pour deux voitures qui se suivent de près.</p><ul><li><b>Écart entre passages</b> : secondes sans voiture qui séparent deux passages (2 s).</li><li><b>Marge des clips</b> : secondes gardées avant et après chaque voiture.</li><li><b>Images mini par passage</b> : en dessous, une détection trop brève est ignorée (reflet, passant…).</li></ul></div></details>
+            <details class="frag faq"><summary class="fbar"><span class="t"><svg class="ic chev"><use href="#i-chev"/></svg>À quoi sert la liste des engagés ?</span></summary><div class="fbody prose"><p>C'est la liste officielle des numéros de l'épreuve (CSV, texte ou PDF). Elle aide à trancher entre deux lectures proches (13 ou 18 ?) et confirme les bons numéros.</p><p><b>Mode strict</b> : les numéros absents de la liste sont ignorés. À cocher seulement si la liste est complète et à jour.</p></div></details>
+            <details class="frag faq"><summary class="fbar"><span class="t"><svg class="ic chev"><use href="#i-chev"/></svg>Qu'est-ce que la review IA ?</span></summary><div class="fbody prose"><p>Une intelligence artificielle relit les images après le tri, comme un deuxième avis. Si elle lit le même numéro, le fichier est confirmé ; sinon il passe en « À vérifier » pour que tu tranches. Elle demande une connexion internet ; un rapport <span class="mono">_REVIEW_IA.csv</span> est écrit à la fin.</p></div></details>
+            <details class="frag faq"><summary class="fbar"><span class="t"><svg class="ic chev"><use href="#i-chev"/></svg>Créer un montage</span></summary><div class="fbody prose"><ol><li>Page <b>Monter</b> : choisis le numéro (ou « Monter ce numéro » depuis Vérifier).</li><li>Remets les clips dans l'ordre en les faisant glisser ; le premier ouvre le film.</li><li>Remplis la carte de présentation : l'aperçu montre le rendu exact.</li><li>« Créer le montage » : chaque clip est coupé au passage de la voiture, puis tout est assemblé dans <span class="mono">_MONTAGES</span>.</li></ol></div></details>
+            <details class="frag faq"><summary class="fbar"><span class="t"><svg class="ic chev"><use href="#i-chev"/></svg>Le tri est trop lent</span></summary><div class="fbody prose"><ul><li>Paramètres avancés : préréglage <b>Rapide</b>, ou « Adapter à cette machine ».</li><li>Coche « Arrêt anticipé » et « Variantes de lecture réduites ».</li><li>Teste d'abord sur un petit dossier : l'estimation de durée s'affine toute seule.</li><li>Une carte graphique NVIDIA ou un Mac récent est utilisé automatiquement.</li></ul></div></details>
+            <details class="frag faq"><summary class="fbar"><span class="t"><svg class="ic chev"><use href="#i-chev"/></svg>Lincea ne trouve aucune vidéo</span></summary><div class="fbody prose"><p>Le dossier de sortie ne doit être ni le dossier d'entrée, ni un dossier qui le contient. Choisis un dossier de sortie séparé, par exemple sur le bureau.</p></div></details>
+            <details class="frag faq"><summary class="fbar"><span class="t"><svg class="ic chev"><use href="#i-chev"/></svg>J'ai arrêté le tri (ou l'ordinateur s'est éteint)</span></summary><div class="fbody prose"><p>Relance le tri avec les mêmes dossiers : grâce à « Reprendre si interrompu », les fichiers déjà traités sont sautés. Décoche l'option pour tout refaire.</p></div></details>
+        </div>
+
+        <details class="frag faq">
+          <summary class="fbar"><span class="t"><svg class="ic chev"><use href="#i-chev"/></svg>Lexique des paramètres avancés</span></summary>
+          <table class="tbl lex">
+                <tr><th>Résolution de détection</th><td>Taille d'image utilisée pour repérer les numéros. Plus haut : voit les voitures lointaines, mais plus lent.</td></tr>
+                <tr><th>Zones lues par passage</th><td>Nombre d'images lues pour décider du numéro d'une voiture (vidéo). Plus haut : plus sûr, plus lent.</td></tr>
+                <tr><th>Confiance détection / lecture mini</th><td>En dessous, une zone détectée ou une lecture de numéro est ignorée.</td></tr>
+                <tr><th>Netteté mini</th><td>Les images plus floues que ce seuil sont écartées.</td></tr>
+                <tr><th>Images mini (fiable)</th><td>En vidéo, nombre d'images où le numéro doit être lu pour être sûr.</td></tr>
+                <tr><th>Préréglages</th><td>Rapide, Équilibré et Précis remplissent les champs ; « Adapter à cette machine » choisit selon ton ordinateur.</td></tr>
+                <tr><th>Arrêt anticipé</th><td>Arrête la lecture d'une voiture dès que son numéro est évident.</td></tr>
+                <tr><th>Variantes de lecture réduites</th><td>Lit chaque image de 2 façons au lieu de 4 : plus rapide, un peu moins sûr.</td></tr>
+                <tr><th>Détection de texte</th><td>Mode de lecture alternatif, plus lent. Laisse décoché sauf si on te le demande.</td></tr>
+                <tr><th>Mode diagnostic</th><td>Enregistre des détails techniques dans _DEBUG pour analyser un problème.</td></tr>
+          </table>
+        </details>
+
+        <div class="help-foot">
+          <p class="muted">Un problème ? Joins le journal de l'app à ton message : il aide à comprendre ce qui s'est passé.</p>
+          <div class="v-start-btns">
+            <button type="button" class="btn soft" id="h-logs"><svg class="ic"><use href="#i-folder"/></svg>Ouvrir le dossier du journal</button>
+            <a href="#" class="btn ghost" data-site="fr#contact"><svg class="ic"><use href="#i-out"/></svg>Contacter le support</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <button type="button" class="tour-btn" id="tour-btn" aria-label="Visite guidée de cette page" title="Visite guidée de cette page">?</button>
+  <div class="tour" id="tour" hidden>
+    <div class="tour-hole" id="tour-hole"></div>
+    <div class="tour-pop" id="tour-pop" role="dialog" aria-modal="true" aria-labelledby="tour-h">
+      <p class="tour-n" id="tour-n"></p>
+      <h3 id="tour-h"></h3>
+      <p class="tour-p" id="tour-p"></p>
+      <div class="tour-dots" id="tour-dots"></div>
+      <div class="tour-foot">
+        <button type="button" class="btn sm ghost" id="tour-skip">Passer</button>
+        <span>
+          <button type="button" class="btn sm" id="tour-prev">Précédent</button>
+          <button type="button" class="btn sm primary" id="tour-next">Suivant</button>
+        </span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<dialog class="frag recap" id="recap" aria-labelledby="recap-h">
+  <div class="fbar"><span class="t" id="recap-h">Tri terminé</span><span class="mono" id="recap-time"></span></div>
+  <div class="fbody">
+    <p class="recap-lead" id="recap-lead"></p>
+    <div class="stats" id="recap-stats"></div>
+    <p class="note" id="recap-note" hidden></p>
+  </div>
+  <div class="recap-foot">
+    <button type="button" class="btn" id="recap-close">Fermer</button>
+    <button type="button" class="btn" id="recap-open">Ouvrir la sortie</button>
+    <button type="button" class="btn primary" id="recap-verify">Vérifier maintenant</button>
+  </div>
+</dialog>
+
+<dialog class="frag ask" id="ask" aria-labelledby="ask-h">
+  <form method="dialog">
+    <div class="fbody">
+      <h2 id="ask-h"></h2>
+      <p class="muted" id="ask-p"></p>
+      <div class="fld" id="ask-fld" hidden>
+        <label for="ask-in" id="ask-l"></label>
+        <input id="ask-in" class="mono big" spellcheck="false" autocomplete="off" maxlength="40">
+      </div>
+      <p class="form-err" id="ask-err"></p>
+    </div>
+    <div class="recap-foot">
+      <button type="button" class="btn" id="ask-no">Annuler</button>
+      <button type="submit" class="btn primary" id="ask-yes" value="ok">OK</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="app.js"></script>
+</body>
+</html>

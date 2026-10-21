@@ -4,21 +4,63 @@
     {
       "name": "portfolio",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev", "--prefix", "/Users/maximeblanc/Documents/Projets/Portfolio"],
+      "runtimeArgs": [
+        "run",
+        "dev",
+        "--prefix",
+        "/Users/maximeblanc/Documents/Projets/Portfolio"
+      ],
       "port": 5173
     },
     {
       "name": "adrille-rallye",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev", "--prefix", "/Users/maximeblanc/Documents/Projets/Rallye/adrille-rallye"],
+      "runtimeArgs": [
+        "run",
+        "dev",
+        "--prefix",
+        "/Users/maximeblanc/Documents/Projets/Rallye/adrille-rallye"
+      ],
       "port": 3000,
       "autoPort": true
     },
     {
       "name": "comeback",
       "runtimeExecutable": "npm",
-      "runtimeArgs": ["run", "dev", "--prefix", "/Users/maximeblanc/Documents/Projets/Comeback"],
+      "runtimeArgs": [
+        "run",
+        "dev",
+        "--prefix",
+        "/Users/maximeblanc/Documents/Projets/Comeback"
+      ],
       "port": 5174
+    },
+    {
+      "name": "arwebsite",
+      "url": "http://localhost:3000"
+    },
+    {
+      "name": "lincea",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "dev",
+        "--prefix",
+        "/Users/maximeblanc/Documents/Projets/Rallye/Lincea"
+      ],
+      "port": 3001
+    },
+    {
+      "name": "lincea-desktop-ui",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "8765",
+        "--directory",
+        "/Users/maximeblanc/Documents/Projets/Rallye/LinceaDesktop/ui"
+      ],
+      "port": 8765
     }
   ]
 }
