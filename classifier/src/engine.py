@@ -6,6 +6,7 @@ import json
 import shutil
 import tempfile
 import subprocess
+from datetime import datetime
 from pathlib import Path
 from time import perf_counter
 from threading import Event
@@ -15,6 +16,7 @@ import cv2
 from paddleocr import PaddleOCR
 from ultralytics import YOLO
 
+import perf
 from fftools import FFMPEG, ffmpeg_available
 from log_setup import get_logger
 
@@ -295,6 +297,26 @@ def _run_ocr(ocr, cfg, tmp_path):
     return out
 
 
+def _ocr_variant(ocr, cfg, tmp_path, variant_image):
+    """Ecrit une variante d'image dans tmp_path et la fait lire par l'OCR.
+    Renvoie [(texte_brut, score)] (vide si l'image ne s'encode pas)."""
+    perf.count("appels_ocr")
+    with perf.stage("ocr_ecriture"):
+        ok, buffer = cv2.imencode(".jpg", variant_image)
+        if not ok:
+            return []
+        with open(tmp_path, "wb") as f:
+            f.write(buffer.tobytes())
+    with perf.stage("ocr"):
+        return _run_ocr(ocr, cfg, tmp_path)
+
+
+def _ocr_variants(crop, cfg):
+    perf.count("crops_ocr")
+    with perf.stage("ocr_pretraitement"):
+        return build_ocr_variants(crop, fast=cfg.get("fast_variants", False))
+
+
 def _early_accept_ready(number_stats, startlist):
     """Vrai si le leader actuel est SUR (cas evident) -> on peut arreter l'OCR."""
     if not number_stats:
@@ -334,15 +356,22 @@ def _transfer(src: Path, dest: Path, move: bool) -> Path:
     """Copie (ou deplace si `move`) src vers dest, sans jamais ecraser un
     fichier existant. Renvoie le chemin reellement ecrit."""
     dest = dedupe_dest_path(dest)
-    if move:
-        shutil.move(str(src), str(dest))
-    else:
-        shutil.copy(str(src), str(dest))
+    with perf.stage("copie_fichiers"):
+        if move:
+            shutil.move(str(src), str(dest))
+        else:
+            shutil.copy(str(src), str(dest))
     return dest
 
 
 def extract_clip(src_path: str, start_sec: float, duration_sec: float, out_path: str) -> bool:
     """Découpe un clip via ffmpeg (copie de flux rapide, ré-encodage en secours)."""
+    with perf.stage("ffmpeg_decoupe"):
+        perf.count("clips_decoupes")
+        return _extract_clip(src_path, start_sec, duration_sec, out_path)
+
+
+def _extract_clip(src_path, start_sec, duration_sec, out_path) -> bool:
     fast = [
         FFMPEG, "-y", "-ss", f"{start_sec:.3f}", "-i", src_path,
         "-t", f"{duration_sec:.3f}", "-c", "copy",
@@ -350,6 +379,7 @@ def extract_clip(src_path: str, start_sec: float, duration_sec: float, out_path:
     ]
     if subprocess.run(fast, capture_output=True).returncode == 0 and os.path.exists(out_path):
         return True
+    perf.count("clips_reencodes")
     reencode = [
         FFMPEG, "-y", "-ss", f"{start_sec:.3f}", "-i", src_path,
         "-t", f"{duration_sec:.3f}", "-c:v", "libx264", "-preset", "veryfast",
@@ -469,15 +499,8 @@ def _decide_passage(passage_candidates, ocr, startlist, cfg, tmp_path, debug=Fal
 
     for ci, candidate in enumerate(ocr_candidates, start=1):
         had_reading = False
-        for variant_name, variant_image in build_ocr_variants(
-                candidate["crop"], fast=cfg.get("fast_variants", False)):
-            ok, buffer = cv2.imencode(".jpg", variant_image)
-            if not ok:
-                continue
-            with open(tmp_path, "wb") as f:
-                f.write(buffer.tobytes())
-
-            for raw_text, score in _run_ocr(ocr, cfg, tmp_path):
+        for variant_name, variant_image in _ocr_variants(candidate["crop"], cfg):
+            for raw_text, score in _ocr_variant(ocr, cfg, tmp_path, variant_image):
                 had_reading = True
                 normalized = normalize_text(raw_text)
                 ocr_conf = float(score)
@@ -555,6 +578,11 @@ def save_full_frame(video_path, frame_index, out_path) -> bool:
     """
     if not frame_index or frame_index <= 0:
         return False
+    with perf.stage("image_complete"):
+        return _save_full_frame(video_path, frame_index, out_path)
+
+
+def _save_full_frame(video_path, frame_index, out_path) -> bool:
     cap = cv2.VideoCapture(str(video_path))
     if not cap.isOpened():
         return False
@@ -818,6 +846,9 @@ def _process_passage(passage_candidates, fps, ocr, startlist, cfg, tmp_path, deb
 # ── Reprise (checkpoint) & recap CSV ───────────────────────────────────────────
 PROGRESS_FILE = "_PROGRESS.json"
 RECAP_FILE = "_RECAP.csv"
+# Temps par etape + compteurs + resultat brut du moteur, par media (lu par
+# bench.py pour comparer deux versions sur le meme jeu de test).
+MEASURES_FILE = "_MESURES.json"
 _RECAP_HEADER = ["Numéro", "Fiable", "Vidéo source", "Timecode",
                  "Début (s)", "Fin (s)", "Dossier", "Clip généré", "Statut"]
 
@@ -842,6 +873,27 @@ def save_progress(output_dir, done_map) -> None:
     except Exception:
         log.exception("Echec ecriture progres (%s) - une interruption ici "
                       "retraitera tout depuis le debut", p)
+
+
+def load_measures(output_dir) -> dict:
+    p = Path(output_dir) / MEASURES_FILE
+    if p.is_file():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except Exception:
+            log.exception("Mesures illisibles (%s) - repartent de zero", p)
+    return {}
+
+
+def save_measures(output_dir, measures) -> None:
+    p = Path(output_dir) / MEASURES_FILE
+    try:
+        p.write_text(json.dumps(measures, ensure_ascii=False, indent=1, default=str),
+                     encoding="utf-8")
+    except Exception:
+        log.exception("Echec ecriture des mesures (%s)", p)
 
 
 def write_recap_csv(output_dir, done_map) -> Optional[str]:
@@ -949,6 +1001,16 @@ def _load_yolo_and_ocr(model_file, ocr_choice, recognition_only, cfg, emit):
     yolo_imgsz_override n'est pas None que si un modele EXPORTE (imgsz fige) est utilise.
     """
     emit("info", message="Chargement YOLO...")
+    with perf.stage("chargement_yolo"):
+        loaded = _load_yolo(model_file, cfg, emit)
+    emit("info", message="Chargement OCR...")
+    with perf.stage("chargement_ocr"):
+        ocr = _load_ocr(ocr_choice, recognition_only, cfg, emit)
+    model, infer_kwargs, yolo_imgsz_override = loaded
+    return model, infer_kwargs, ocr, yolo_imgsz_override
+
+
+def _load_yolo(model_file, cfg, emit):
     yolo_device, yolo_half = _select_device()
     exported, baked_imgsz = _find_exported_model(model_file)
     use_exported = exported is not None
@@ -977,8 +1039,12 @@ def _load_yolo_and_ocr(model_file, ocr_choice, recognition_only, cfg, emit):
         infer_kwargs["device"] = yolo_device
     if yolo_half:
         infer_kwargs["half"] = True
+    cfg["_modele_yolo"] = (exported.name if use_exported else model_file.name)
+    cfg["_device_yolo"] = ("export" if use_exported else _device_label(yolo_device))
+    return model, infer_kwargs, yolo_imgsz_override
 
-    emit("info", message="Chargement OCR...")
+
+def _load_ocr(ocr_choice, recognition_only, cfg, emit):
     # Choix de l'OCR. "mobile" (defaut) = rapide ; "server" = plus precis mais
     # ~3-4x plus lent sur CPU. (Le Vision LLM sera branche ici plus tard.)
     if ocr_choice == "server":
@@ -1002,8 +1068,7 @@ def _load_yolo_and_ocr(model_file, ocr_choice, recognition_only, cfg, emit):
         except Exception as exc:
             emit("info", message=f"Reconnaissance seule indisponible ({exc}) — OCR complet utilisé.")
             cfg["recognition_only"] = False
-
-    return model, infer_kwargs, ocr, yolo_imgsz_override
+    return ocr
 
 
 def _merge_target(prev, p):
@@ -1133,6 +1198,18 @@ class _Run:
         self.done_map = load_progress(self.output_path) if resume else {}
         self.on_event = on_event
         self.started = perf_counter()
+        # Mesures (voir perf.py) : chargement des modeles, puis un Recorder par
+        # media. Fusionnees avec celles d'une session precedente a la reprise.
+        self.measures = load_measures(self.output_path) if resume else {}
+        self.measures.setdefault("format", 1)
+        self.measures.setdefault("medias", {})
+        self.measures.setdefault("sessions", [])
+        self.session = {"debut": datetime.now().isoformat(timespec="seconds"),
+                        "environnement": perf.environment_info()}
+        self.measures["sessions"].append(self.session)
+        self.load_perf = perf.Recorder()
+        self.media_perf = None
+        self.session_perf = perf.Recorder()  # cumul des medias de cette session
         self.summary = {
             # success = medias ranges sous au moins un numero, dont `doubt` ont
             # encore un numero douteux (_A_VERIFIER) ; no_ocr = illisibles +
@@ -1152,8 +1229,12 @@ class _Run:
                     startlist_strict, yolo_imgsz):
         """Charge YOLO + OCR + liste des engages. Renvoie
         (model, infer_kwargs, ocr, yolo_imgsz_effectif, startlist)."""
-        model, infer_kwargs, ocr, imgsz_override = _load_yolo_and_ocr(
-            self.model_file, ocr_choice, recognition_only, cfg, self.emit)
+        with perf.recording(self.load_perf):
+            model, infer_kwargs, ocr, imgsz_override = _load_yolo_and_ocr(
+                self.model_file, ocr_choice, recognition_only, cfg, self.emit)
+        self.session["modele_yolo"] = cfg.get("_modele_yolo")
+        self.session["execution_yolo"] = cfg.get("_device_yolo")
+        self.session["chargement"] = self.load_perf.to_dict()
         startlist = load_startlist(startlist_path)
         if startlist:
             self.emit("info", message=f"Liste d'engagés: {len(startlist)} numéros "
@@ -1255,6 +1336,24 @@ class _Run:
             "elapsed_seconds": round(elapsed, 2),
         }
         save_progress(self.output_path, self.done_map)
+        self._measure(media_file, status, passages_info, elapsed)
+
+    def _measure(self, media_file, status, passages_info, elapsed):
+        rec = self.media_perf
+        if rec is None:
+            return
+        for k, v in rec.stages.items():
+            self.session_perf.stages[k] = self.session_perf.stages.get(k, 0.0) + v
+        for k, v in rec.counts.items():
+            self.session_perf.count(k, v)
+        self.measures["medias"][self.rel(media_file)] = {
+            "statut": status,
+            "passages": passages_info,
+            "temps_s": round(elapsed, 3),
+            "session": len(self.measures["sessions"]),
+            **rec.to_dict(),
+        }
+        save_measures(self.output_path, self.measures)
 
     def finish(self) -> dict:
         # Recap CSV (numero -> media/timecode/dossier/clip), meme apres un arret.
@@ -1263,9 +1362,30 @@ class _Run:
             self.summary["recap_csv"] = recap
             self.emit("info", message=f"Récap écrit : {RECAP_FILE}")
         self.summary["elapsed_seconds"] = round(perf_counter() - self.started, 3)
+        self._finish_measures()
         self.emit("finished", summary=self.summary,
                   elapsed=format_elapsed(self.summary["elapsed_seconds"]))
         return self.summary
+
+
+    def _finish_measures(self):
+        s = self.session
+        s["fin"] = datetime.now().isoformat(timespec="seconds")
+        s["duree_s"] = self.summary["elapsed_seconds"]
+        s["medias_traites"] = self.summary["processed"]
+        s["arret"] = self.summary["stopped"]
+        save_measures(self.output_path, self.measures)
+        stages = dict(self.session_perf.stages)
+        if not stages:
+            return
+        load = sum(self.load_perf.stages.values())
+        self.emit("info", message=f"Temps par étape : {perf.breakdown_line(stages)} "
+                                  f"(+ chargement des modèles {load:.0f} s) — détail : {MEASURES_FILE}")
+        c = self.session_perf.counts
+        self.emit("info", message=(
+            f"Compteurs : {c.get('images_decodees', 0)} images décodées, "
+            f"{c.get('images_apex', 0)} passées dans Apex, "
+            f"{c.get('crops_ocr', 0)} zones lues par l'OCR ({c.get('appels_ocr', 0)} appels)"))
 
 
 def _make_cfg(sharpness_min, min_distinct_frames, ocr_min_confidence, top_k_candidates,
@@ -1324,7 +1444,8 @@ def _analyze_video(run, video_file, base_name, det, sampling, stop_event, debug)
     arret demande en cours de route, marque run.summary["stopped"] et ne decide
     AUCUN passage : classer sur une analyse partielle rangerait une video
     multi-voitures sous le 1er numero vu."""
-    cap = cv2.VideoCapture(str(video_file))
+    with perf.stage("decodage"):
+        cap = cv2.VideoCapture(str(video_file))
     if not cap.isOpened():
         return None
 
@@ -1358,8 +1479,11 @@ def _analyze_video(run, video_file, base_name, det, sampling, stop_event, debug)
         if not current:
             return
         if len({c["frame_index"] for c in current}) >= sampling["min_passage_frames"]:
-            for summ in _process_passage(list(current), fps, det["ocr"], det["startlist"],
-                                         det["cfg"], tmp_path, debug=debug):
+            perf.count("passages_analyses")
+            with perf.stage("decision"):
+                summaries = _process_passage(list(current), fps, det["ocr"], det["startlist"],
+                                             det["cfg"], tmp_path, debug=debug)
+            for summ in summaries:
                 state["idx"] += 1
                 summ["passage_index"] = state["idx"]
                 summ["file_stem"] = f"{base_name}_p{state['idx']:02d}_{summ['timecode']}"
@@ -1377,15 +1501,18 @@ def _analyze_video(run, video_file, base_name, det, sampling, stop_event, debug)
             if stop_event is not None and stop_event.is_set():
                 run.summary["stopped"] = True
                 break
-            ret, frame = cap.read()
+            with perf.stage("decodage"):
+                ret, frame = cap.read()
             if not ret:
                 break
             frame_index += 1
             if frame_index % skip != 0:
                 continue
 
-            result = det["model"](frame, verbose=False, imgsz=det["imgsz"], conf=det["conf"],
-                                  **det["infer_kwargs"])[0]
+            perf.count("images_apex")
+            with perf.stage("apex"):
+                result = det["model"](frame, verbose=False, imgsz=det["imgsz"], conf=det["conf"],
+                                      **det["infer_kwargs"])[0]
             if len(result.boxes.xyxy) == 0:
                 skip = skip_no
                 if (sampling["multi_passage"] and current and state["last_det"] is not None
@@ -1394,15 +1521,19 @@ def _analyze_video(run, video_file, base_name, det, sampling, stop_event, debug)
                 continue
 
             skip = skip_with
-            candidates = _yolo_candidates(frame, result, det["conf"], frame_index)
+            perf.count("images_avec_detection")
+            with perf.stage("recadrage"):
+                candidates = _yolo_candidates(frame, result, det["conf"], frame_index)
+            perf.count("zones_detectees", len(candidates))
             if debug:
-                # Mode diagnostic : la frame entiere (reference) + CHAQUE crop YOLO.
-                cv2.imwrite(str(debug_dir / f"f{frame_index:05d}_FULL.jpg"), frame)
-                for cand in candidates:
-                    x1, y1 = cand["bbox"][:2]
-                    cand["debug_id"] = f"f{frame_index:05d}_x{x1}y{y1}"
-                    cand["debug_file"] = f"{cand['debug_id']}_yolo{cand['yolo_conf']:.2f}.jpg"
-                    cv2.imwrite(str(debug_dir / cand["debug_file"]), cand["crop"])
+                with perf.stage("debug"):
+                    # Mode diagnostic : la frame entiere (reference) + CHAQUE crop YOLO.
+                    cv2.imwrite(str(debug_dir / f"f{frame_index:05d}_FULL.jpg"), frame)
+                    for cand in candidates:
+                        x1, y1 = cand["bbox"][:2]
+                        cand["debug_id"] = f"f{frame_index:05d}_x{x1}y{y1}"
+                        cand["debug_file"] = f"{cand['debug_id']}_yolo{cand['yolo_conf']:.2f}.jpg"
+                        cv2.imwrite(str(debug_dir / cand["debug_file"]), cand["crop"])
             current.extend(candidates)
             state["last_det"] = frame_index
 
@@ -1413,6 +1544,7 @@ def _analyze_video(run, video_file, base_name, det, sampling, stop_event, debug)
             close_passage()
     finally:
         cap.release()
+        perf.count("images_decodees", frame_index)
         if tmp_path.exists():
             tmp_path.unlink()
 
@@ -1532,14 +1664,8 @@ def _read_photo_boxes(candidates, ocr, startlist, cfg, tmp_path):
     out = []
     for cand in boxes[:PHOTO_MAX_BOXES]:
         reads = {}
-        for variant_name, variant_image in build_ocr_variants(
-                cand["crop"], fast=cfg.get("fast_variants", False)):
-            ok, buffer = cv2.imencode(".jpg", variant_image)
-            if not ok:
-                continue
-            with open(tmp_path, "wb") as f:
-                f.write(buffer.tobytes())
-            for raw_text, score in _run_ocr(ocr, cfg, tmp_path):
+        for variant_name, variant_image in _ocr_variants(cand["crop"], cfg):
+            for raw_text, score in _ocr_variant(ocr, cfg, tmp_path, variant_image):
                 number, conf = normalize_text(raw_text), float(score)
                 if not number or conf < cfg["ocr_min_confidence"]:
                     continue
@@ -1664,8 +1790,10 @@ def _process_video(run, index, total, video_file, det, sampling, out, stop_event
         run.error(index, video_file, "Impossible d'ouvrir la video")
         return True
     passages, duration = analysis
-    status, records, number, n_passages = _store_video(
-        run, video_file, base_name, passages, duration, out)
+    perf.note("duree_video_s", round(duration, 3))
+    with perf.stage("rangement"):
+        status, records, number, n_passages = _store_video(
+            run, video_file, base_name, passages, duration, out)
     run.complete(index, video_file, started, status, records, number, n_passages)
     return True
 
@@ -1674,20 +1802,26 @@ def _process_photo(run, index, total, photo_file, det, move, tmp_path):
     """Analyse + range une photo."""
     started = perf_counter()
     run.emit("video_start", index=index, total=total, video_name=photo_file.name)
-    frame = cv2.imread(str(photo_file))
+    with perf.stage("decodage"):
+        frame = cv2.imread(str(photo_file))
     if frame is None:
         run.error(index, photo_file, "Image illisible")
         return
+    perf.count("images_apex")
     try:
-        result = det["model"](frame, verbose=False, imgsz=det["imgsz"], conf=det["conf"],
-                              **det["infer_kwargs"])[0]
+        with perf.stage("apex"):
+            result = det["model"](frame, verbose=False, imgsz=det["imgsz"], conf=det["conf"],
+                                  **det["infer_kwargs"])[0]
     except Exception as exc:
         log.exception("YOLO a echoue sur %s", photo_file)
         run.error(index, photo_file, str(exc))
         return
-    candidates = _yolo_candidates(frame, result, det["conf"], frame_index=0)
-    status, records, number, n_passages = _store_photo(
-        run, photo_file, run.base_name(photo_file), candidates, det, move, tmp_path)
+    with perf.stage("recadrage"):
+        candidates = _yolo_candidates(frame, result, det["conf"], frame_index=0)
+    perf.count("zones_detectees", len(candidates))
+    with perf.stage("decision"):
+        status, records, number, n_passages = _store_photo(
+            run, photo_file, run.base_name(photo_file), candidates, det, move, tmp_path)
     run.complete(index, photo_file, started, status, records, number, n_passages)
 
 
@@ -1731,6 +1865,24 @@ def _run_pipeline(media, input_dir, output_dir, model_path, *, frame_step, targe
                "has_ffmpeg": has_ffmpeg, "gap_seconds": passage_gap_seconds,
                "multi_passage": multi_passage}
 
+    run.session.update({
+        "mode": media, "entree": str(run.input_path),
+        "parametres": {
+            "frame_step": frame_step, "target_analyze_fps": target_analyze_fps,
+            "yolo_conf": yolo_conf, "yolo_imgsz": yolo_imgsz,
+            "sharpness_min": sharpness_min, "min_distinct_frames": min_distinct_frames,
+            "ocr_min_confidence": ocr_min_confidence, "top_k_candidates": top_k_candidates,
+            "multi_passage": multi_passage, "passage_gap_seconds": passage_gap_seconds,
+            "min_passage_distinct_frames": min_passage_distinct_frames,
+            "startlist": Path(startlist_path).name if startlist_path else None,
+            "startlist_strict": startlist_strict, "video_output": video_output,
+            "video_margin_seconds": video_margin_seconds, "move": move,
+            "ocr_choice": ocr_choice, "early_accept": early_accept,
+            "fast_variants": fast_variants, "recognition_only": cfg["recognition_only"],
+            "debug": debug, "resume": resume,
+        },
+    })
+
     files = run.list_media(extensions)
     tmp_path = _make_ocr_tmp_path()
     try:
@@ -1739,11 +1891,14 @@ def _run_pipeline(media, input_dir, output_dir, model_path, *, frame_step, targe
                 break
             if run.skip_if_done(index, media_file):
                 continue
-            if media == "photo":
-                _process_photo(run, index, len(files), media_file, det, move, tmp_path)
-            elif not _process_video(run, index, len(files), media_file, det, sampling, out,
-                                    stop_event, debug):
-                break
+            run.media_perf = perf.Recorder()
+            with perf.recording(run.media_perf):
+                if media == "photo":
+                    _process_photo(run, index, len(files), media_file, det, move, tmp_path)
+                elif not _process_video(run, index, len(files), media_file, det, sampling,
+                                        out, stop_event, debug):
+                    break
+            run.media_perf = None
     finally:
         if tmp_path.exists():
             tmp_path.unlink()

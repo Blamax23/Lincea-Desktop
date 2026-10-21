@@ -2,7 +2,6 @@
 classés, crée/supprime des dossiers-numéro.
 """
 import os
-import re
 import shutil
 import sys
 import subprocess
@@ -14,33 +13,12 @@ import customtkinter as ctk
 from log_setup import get_logger
 from theme import F_TITLE, F_SECTION
 from widgets import outline_button
-from rallye_common import PHOTO_EXTENSIONS, dedupe_dest_path, is_valid_number, media_in
+from rallye_common import (PHOTO_EXTENSIONS, dedupe_dest_path, is_valid_number, media_in,
+                           is_sidecar_of, rename_sidecar, sidecars_of, natural_key)
+
+__all__ = ["ReviewPage", "is_sidecar_of", "rename_sidecar"]  # reexportes (tests)
 
 log = get_logger("review")
-
-
-def _sidecar_pattern(clip_stem: str):
-    return re.compile(rf"(^|_){re.escape(clip_stem)}(?=_p\d{{2}}_|_full$|_crop$|$)")
-
-
-def is_sidecar_of(jpg_stem: str, clip_stem: str) -> bool:
-    """Vrai si l'image (crop ou frame complete) appartient au clip.
-
-    Noms produits par le moteur : un clip multi-passages et son crop partagent
-    le meme radical ; une video rangee entiere garde son nom d'origine et ses
-    crops s'appellent <sous-dossiers_><nom>_pNN_<timecode> ; le crop d'une
-    photo s'appelle <photo>_crop. Aucune hypothese sur la marque de camera
-    (Sony C0001, GoPro GOPR0001, DJI, iPhone...)."""
-    if jpg_stem in (clip_stem, f"{clip_stem}_full", f"{clip_stem}_crop"):
-        return True
-    return re.search(rf"(^|_){re.escape(clip_stem)}_p\d{{2}}_", jpg_stem) is not None
-
-
-def rename_sidecar(jpg_stem: str, old_clip_stem: str, new_clip_stem: str) -> str:
-    """Radical de l'image une fois son clip renomme (ex: C0001 -> C0001_2),
-    pour qu'elle reste associee au bon clip."""
-    return _sidecar_pattern(old_clip_stem).sub(
-        lambda m: m.group(1) + new_clip_stem, jpg_stem, count=1)
 
 
 class ReviewPage(ctk.CTkFrame):
@@ -198,16 +176,7 @@ class ReviewPage(ctk.CTkFrame):
 
     @staticmethod
     def _natural_key(name: str):
-        """Tri 'numéro' croissant tolérant au texte : 0A < 00A < 1 < 2 < 10 < 10A.
-        Les chiffres comptent par valeur (0 == 00), le texte vient après, et la
-        longueur départage les égalités (0A avant 00A)."""
-        chunks = []
-        for part in re.split(r"(\d+)", name):
-            if part.isdigit():
-                chunks.append((0, int(part)))   # nombre : trié par valeur
-            elif part:
-                chunks.append((1, part))        # texte : après les nombres
-        return (chunks, len(name), name)
+        return natural_key(name)
 
     @staticmethod
     def _clips_in(folder: Path):
@@ -596,11 +565,7 @@ class ReviewPage(ctk.CTkFrame):
     # ── Actions fichiers ─────────────────────────────────────────────────
     @staticmethod
     def _sidecars(clip: Path):
-        """Images (.jpg) à déplacer/supprimer avec le clip : crops + frame complète.
-        Une photo .jpg n'est jamais son propre crop."""
-        return [f for f in clip.parent.iterdir()
-                if f.is_file() and f != clip and f.suffix.lower() == ".jpg"
-                and is_sidecar_of(f.stem, clip.stem)]
+        return sidecars_of(clip)
 
     def _move_clip(self):
         if not self.current_clip:

@@ -126,8 +126,8 @@ pytest tests/ -v
 Couvre la logique la plus critique et la moins visible en test manuel :
 normalisation/validité des numéros, fusion des passages, vote multi-frames
 (scoring, bonus/malus liste de départ, arrêt anticipé...), liste des engagés,
-options Déplacer/Arrêter du moteur, déplacement de clips dans Vérifier, et
-démarrage complet de l'interface.
+options Déplacer/Arrêter du moteur, déplacement de clips dans Vérifier,
+mesures et banc d'essai, et démarrage complet de l'interface.
 
 ## Paramètres réglables dans l'interface
 
@@ -158,6 +158,31 @@ Le modèle YOLO se choisit dans la liste (fichiers `.pt` de `src/models`).
 - `_A_VERIFIER/<numéro>/` : numéros détectés mais peu fiables (à valider)
 - `_SANS_RESULTAT/` : vidéos sans numéro lisible
 - `_MONTAGES/<numéro>.mp4` : montages (si activé)
+- `_MESURES.json` : temps par étape (décodage, Apex, OCR, rangement, ffmpeg…),
+  compteurs et résultat brut du moteur, par fichier (lu par `src/bench.py`).
+  Les montages écrivent les leurs dans `~/.rallye_classifier/mesures_montage/`.
+
+## Banc d'essai (comparer deux versions)
+
+Un jeu de test figé, jamais utilisé pour l'entraînement : 2-3 rallyes,
+150-300 vidéos + quelques dizaines de photos.
+
+1. Trier le jeu avec l'app dans un dossier de sortie **vide** (« Reprendre »,
+   « Déplacer » et la review IA décochés).
+2. Tout corriger dans **Vérifier** : plus rien dans `_A_VERIFIER`, les
+   fichiers sans voiture dans `_SANS_RESULTAT`.
+3. Générer la vérité, puis la relire (colonne `alerte`, voiture oubliée dans
+   une vidéo copiée entière, `entree_s`/`sortie_s` sur 30-50 voitures) :
+   ```bash
+   python src/bench.py verite <sortie_corrigee> -o verite.csv
+   ```
+4. À chaque nouvelle version, trier dans un nouveau dossier vide puis :
+   ```bash
+   python src/bench.py evaluer <sortie> --verite verite.csv --details details.csv
+   python src/bench.py comparer <sortie_reference> <sortie_nouvelle> --verite verite.csv
+   ```
+   Sous-ensemble rapide (~20 fichiers, toujours les mêmes) pour le développement :
+   `python src/bench.py rapide <videos> <videos_rapide> --verite verite.csv`.
 
 ## Modeles YOLO
 

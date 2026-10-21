@@ -13,6 +13,7 @@ from pathlib import Path
 
 _LOG_DIR = Path.home() / ".rallye_classifier"
 _LOG_FILE = _LOG_DIR / "classifier.log"
+LOG_DIR = _LOG_DIR  # aussi utilise pour les mesures de montage
 _configured = False
 
 

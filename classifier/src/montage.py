@@ -8,21 +8,26 @@ Première version: concaténation simple via ffmpeg (copie de flux, ré-encodage
 en secours). Les transitions, titres et musique viendront plus tard — la
 structure est prête pour ça (voir build_montage_for_number).
 """
+import json
 import os
 import shutil
 import subprocess
 import tempfile
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional, List, Dict
 from threading import Event
 
+import perf
 from fftools import FFMPEG, ffmpeg_available
-from log_setup import get_logger
+from log_setup import get_logger, LOG_DIR
 from rallye_common import VIDEO_EXTENSIONS
 
 log = get_logger("montage")
 
 MONTAGES_FOLDER = "_MONTAGES"
+# Temps par etape de chaque montage (voir perf.py), un fichier par montage.
+MEASURES_DIR = LOG_DIR / "mesures_montage"
 
 # Format cible du montage titré (uniformise tous les segments pour un concat propre)
 TARGET_W, TARGET_H, TARGET_FPS = 1920, 1080, 30
@@ -170,7 +175,7 @@ def make_intro_overlay_png(metadata: Dict[str, str], out_png: Path) -> bool:
     draw = ImageDraw.Draw(img)
     # Bandeau sombre semi-transparent pour la lisibilité.
     draw.rectangle([0, 0, TARGET_W, TARGET_H], fill=(10, 12, 16, 120))
-    accent = (120, 180, 255, 255)
+    accent = (232, 160, 35, 255)   # iris Lincea (rallye)
     white = (245, 245, 250, 255)
 
     def centered(text, y, font, color):
@@ -182,6 +187,16 @@ def make_intro_overlay_png(metadata: Dict[str, str], out_png: Path) -> bool:
 
     f_title, f_sub, f_small = _load_font(92), _load_font(52), _load_font(38)
     cy = 300
+    # Logo (choisi dans la page Montage) : centré au-dessus du titre.
+    logo_path = metadata.get("logo")
+    if logo_path and os.path.isfile(logo_path):
+        try:
+            logo = Image.open(logo_path).convert("RGBA")
+            logo.thumbnail((520, 200))
+            img.alpha_composite(logo, ((TARGET_W - logo.width) // 2, 70))
+            cy = max(cy, 70 + logo.height + 50)
+        except Exception:
+            log.exception("Logo illisible : %s", logo_path)
     cy = centered(metadata.get("rallye", ""), cy, f_title, accent)
     cy = centered(metadata.get("date", ""), cy, f_small, white)
     cy += 24
@@ -209,7 +224,8 @@ def detect_window(clip_path: str, model, frame_step: int = 3,
     except Exception:
         log.exception("cv2 indisponible - detection de fenetre impossible pour %s", clip_path)
         return None, None
-    cap = cv2.VideoCapture(str(clip_path))
+    with perf.stage("decodage"):
+        cap = cv2.VideoCapture(str(clip_path))
     if not cap.isOpened():
         return None, None
     fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
@@ -217,13 +233,16 @@ def detect_window(clip_path: str, model, frame_step: int = 3,
     idx = 0
     try:
         while True:
-            ret, frame = cap.read()
+            with perf.stage("decodage"):
+                ret, frame = cap.read()
             if not ret:
                 break
             idx += 1
             if idx % max(1, frame_step) != 0:
                 continue
-            res = model(frame, verbose=False, imgsz=imgsz, conf=conf)
+            perf.count("images_apex")
+            with perf.stage("apex"):
+                res = model(frame, verbose=False, imgsz=imgsz, conf=conf)
             if len(res[0].boxes) > 0:
                 t = idx / fps
                 if first is None:
@@ -231,6 +250,7 @@ def detect_window(clip_path: str, model, frame_step: int = 3,
                 last = t
     finally:
         cap.release()
+        perf.count("images_decodees", idx)
     return first, last
 
 
@@ -276,6 +296,37 @@ def build_auto_montage(
     de {"path": clip}). Chaque clip est découpé [arrivée - marge ; disparition + marge].
     Le 1er clip garde le début (intro de présentation superposée) jusqu'à l'arrivée,
     pour une durée max de intro_max secondes."""
+    rec = perf.Recorder()
+    started = datetime.now()
+    with perf.recording(rec):
+        ok = _build_auto_montage(items, metadata, out_path, model_path, margin, intro_max,
+                                 frame_step, on_event, stop_event)
+    _save_montage_measures(rec, started, items, out_path, ok, on_event,
+                           {"margin": margin, "intro_max": intro_max, "frame_step": frame_step,
+                            "modele": Path(model_path).name})
+    return ok
+
+
+def _save_montage_measures(rec, started, items, out_path, ok, on_event, params):
+    elapsed = (datetime.now() - started).total_seconds()
+    data = {"debut": started.isoformat(timespec="seconds"), "duree_s": round(elapsed, 3),
+            "sortie": str(out_path), "reussi": bool(ok), "clips": len(items),
+            "parametres": params, "environnement": perf.environment_info(), **rec.to_dict()}
+    path = MEASURES_DIR / f"{started:%Y%m%d_%H%M%S}_{Path(out_path).stem}.json"
+    try:
+        MEASURES_DIR.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+    except Exception:
+        log.exception("Echec ecriture des mesures du montage (%s)", path)
+        return
+    if on_event is not None and rec.stages:
+        on_event({"type": "auto_step", "message": (
+            f"Temps par étape : {perf.breakdown_line(rec.stages)} — total {elapsed:.0f} s "
+            f"(détail : {path})")})
+
+
+def _build_auto_montage(items, metadata, out_path, model_path, margin, intro_max,
+                        frame_step, on_event, stop_event) -> bool:
     def emit(t, **kw):
         if on_event is not None:
             on_event({"type": t, **kw})
@@ -287,8 +338,9 @@ def build_auto_montage(
         emit("montage_error", message="Aucune vidéo à monter.")
         return False
     try:
-        from ultralytics import YOLO
-        model = YOLO(str(model_path))
+        with perf.stage("chargement_yolo"):
+            from ultralytics import YOLO
+            model = YOLO(str(model_path))
     except Exception as exc:
         emit("montage_error", message=f"Modèle YOLO illisible : {exc}")
         return False
@@ -297,7 +349,8 @@ def build_auto_montage(
     work = Path(tempfile.mkdtemp(prefix="rallye_automontage_"))
     segments: List[Path] = []
     overlay_png = work / "intro_overlay.png"
-    make_intro_overlay_png(metadata, overlay_png)
+    with perf.stage("titre"):
+        make_intro_overlay_png(metadata, overlay_png)
     total = len(items)
     emit("auto_start", total=total)
     try:
@@ -306,7 +359,8 @@ def build_auto_montage(
                 emit("auto_stopped")
                 return False
             clip = item["path"]
-            dur = get_video_duration(clip)
+            with perf.stage("decodage"):
+                dur = get_video_duration(clip)
             emit("auto_step", index=i, total=total, message=f"Analyse {i}/{total} : {Path(clip).name}")
             arrival, disappear = detect_window(clip, model, frame_step=frame_step)
             if arrival is None:
@@ -319,12 +373,15 @@ def build_auto_montage(
                 lead = min(arrival, intro_max)         # intro max 7s
                 start = max(0.0, arrival - lead)
                 end = min(dur, disappear + margin)
-                ok = _normalize_segment_overlay(clip, start, end, overlay_png,
-                                                overlay_until=lead, out_path=seg)
+                with perf.stage("ffmpeg_segments"):
+                    ok = _normalize_segment_overlay(clip, start, end, overlay_png,
+                                                    overlay_until=lead, out_path=seg)
             else:
                 start = max(0.0, arrival - margin)
                 end = min(dur, disappear + margin)
-                ok = _normalize_segment(clip, start, end, seg)
+                with perf.stage("ffmpeg_segments"):
+                    ok = _normalize_segment(clip, start, end, seg)
+            perf.count("secondes_montees", round(max(0.0, end - start), 2))
             if ok:
                 segments.append(seg)
             else:
@@ -335,7 +392,8 @@ def build_auto_montage(
             emit("montage_error", message="Aucun segment exploitable.")
             return False
         emit("auto_step", message="Assemblage final…")
-        ok = _concat_segments(segments, out)
+        with perf.stage("ffmpeg_assemblage"):
+            ok = _concat_segments(segments, out)
         emit("auto_done", output=str(out), ok=ok)
         return ok
     finally:
