@@ -1,0 +1,200 @@
+name: Build Lincea Desktop (Windows)
+
+# Installateur Windows de Lincea Desktop (LinceaDesktop/, interface pywebview),
+# compile sur un vrai runner Windows et publie en GitHub Release. Meme
+# fonctionnement que « Build Windows EXE » (RallyeClassifier, app_ctk.py),
+# avec des tags distincts pour ne pas melanger les deux applications :
+#
+# - Version officielle : pousser un tag desktop-vX.Y.Z
+#       git tag desktop-v1.0.0 && git push origin desktop-v1.0.0
+#   -> Release « Lincea 1.0.0 » avec les 2 editions (licensed + libre).
+#
+# - Build de test : lancement manuel (onglet Actions -> « Build Lincea Desktop
+#   (Windows) » -> Run workflow, ou :
+#       gh workflow run build-lincea-desktop.yml -f edition=free)
+#   -> pre-release « desktop-build-<n> ». Seules les 5 dernieres sont gardees.
+#
+# Avant de publier : tests sous Windows (dont ceux propres a Windows :
+# fichiers verrouilles, chemins accentues, consoles), puis --autotest sur
+# l'exe compile (un module oublie par PyInstaller fait echouer le build).
+#
+# La release reste en brouillon (invisible) tant que tous les builds n'ont
+# pas reussi.
+
+on:
+  push:
+    tags:
+      - "desktop-v*"
+  workflow_dispatch:
+    inputs:
+      edition:
+        description: "Edition a compiler"
+        required: true
+        default: "licensed"
+        type: choice
+        options:
+          - licensed
+          - free
+
+permissions:
+  contents: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  prepare:
+    name: Preparer la release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+      editions: ${{ steps.release.outputs.editions }}
+    steps:
+      - id: release
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          EDITION: ${{ inputs.edition }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          if [ "$REF_TYPE" = "tag" ]; then
+            tag="$REF_NAME"
+            version="${REF_NAME#desktop-v}"
+            editions='["licensed","free"]'
+            if ! gh release view "$tag" >/dev/null 2>&1; then
+              gh release create "$tag" --draft --verify-tag \
+                --title "Lincea $version" --generate-notes
+            fi
+          else
+            tag="desktop-build-$RUN_NUMBER"
+            version="build-$RUN_NUMBER"
+            editions="[\"$EDITION\"]"
+            if ! gh release view "$tag" >/dev/null 2>&1; then
+              gh release create "$tag" --draft --prerelease --target "$GITHUB_SHA" \
+                --title "Lincea : build de test n°$RUN_NUMBER ($EDITION)" \
+                --notes "Build manuel depuis $REF_NAME @ ${GITHUB_SHA::7}. Pas une version officielle."
+            fi
+          fi
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "editions=$editions"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.edition }})
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: ${{ fromJSON(needs.prepare.outputs.editions) }}
+    defaults:
+      run:
+        working-directory: LinceaDesktop
+        shell: pwsh
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      EDITION: ${{ matrix.edition }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          lfs: true          # modeles .pt (classifier/src/models) stockes via Git LFS
+
+      - name: Python 3.11
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Installer les dependances
+        run: |
+          python -m pip install --upgrade pip wheel
+          python -m pip install -r requirements.txt -r ..\classifier\dev-requirements.txt pyinstaller pyinstaller-hooks-contrib
+
+      - name: Telecharger ffmpeg et WebView2 (a embarquer)
+        run: |
+          New-Item -ItemType Directory -Force -Path bin | Out-Null
+          Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile "$env:TEMP\ffmpeg.zip"
+          Expand-Archive -Path "$env:TEMP\ffmpeg.zip" -DestinationPath "$env:TEMP\ffmpeg" -Force
+          Get-ChildItem -Path "$env:TEMP\ffmpeg" -Recurse -Filter ffmpeg.exe  | Select-Object -First 1 | ForEach-Object { Copy-Item $_.FullName bin\ffmpeg.exe -Force }
+          Get-ChildItem -Path "$env:TEMP\ffmpeg" -Recurse -Filter ffprobe.exe | Select-Object -First 1 | ForEach-Object { Copy-Item $_.FullName bin\ffprobe.exe -Force }
+          Invoke-WebRequest -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile bin\MicrosoftEdgeWebview2Setup.exe
+          # ffmpeg dans le PATH pour les tests (le moteur le cherche aussi la)
+          "$pwd\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Figer la version et l'edition (lincea_desktop/)
+        # classifier/ n'est jamais modifie : l'edition de Lincea Desktop vit
+        # dans lincea_desktop/edition.py (jamais commitee avec ces valeurs).
+        run: |
+          Set-Content lincea_desktop\version.py "APP_VERSION = `"$env:VERSION`""
+          $required = if ($env:EDITION -eq "free") { "False" } else { "True" }
+          Set-Content lincea_desktop\edition.py "LICENSE_REQUIRED = $required"
+          Get-Content lincea_desktop\version.py, lincea_desktop\edition.py
+
+      - name: Analyse statique (pyflakes)
+        run: python -m pyflakes lincea_desktop tests app.py
+
+      - name: Tests sous Windows (pytest)
+        run: python -m pytest tests -v
+
+      - name: Build PyInstaller
+        run: pyinstaller --noconfirm --clean Lincea.spec
+
+      - name: Verifier l'exe compile (--autotest)
+        run: |
+          $p = Start-Process -FilePath "dist\Lincea\Lincea.exe" -ArgumentList "--autotest", "$pwd\autotest.json" -Wait -PassThru
+          Get-Content autotest.json
+          if ($p.ExitCode -ne 0) { Write-Error "L'exe compile ne charge pas tout (voir ci-dessus)."; exit 1 }
+
+      - name: Noms des fichiers livres
+        id: names
+        run: |
+          $base = if ($env:EDITION -eq "free") { "LinceaSetup_libre" } else { "LinceaSetup" }
+          $zip = if ($env:EDITION -eq "free") { "Lincea_libre" } else { "Lincea" }
+          echo "setup=$base-$env:VERSION" >> $env:GITHUB_OUTPUT
+          echo "zip=$zip-$env:VERSION-windows.zip" >> $env:GITHUB_OUTPUT
+
+      - name: Zipper la distribution (envoi manuel, garde en secours)
+        run: Compress-Archive -Path 'dist\Lincea\*' -DestinationPath "dist\${{ steps.names.outputs.zip }}" -Force
+
+      - name: Installer Inno Setup
+        run: choco install innosetup -y --no-progress
+
+      - name: Copier le build vers un chemin court (limite Windows 260 caracteres)
+        run: |
+          New-Item -ItemType Directory -Force -Path C:\lc | Out-Null
+          Copy-Item -Path 'dist\Lincea' -Destination 'C:\lc\Lincea' -Recurse -Force
+
+      - name: Compiler l'installateur
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DStageDir=C:\lc\Lincea "/DOutputName=${{ steps.names.outputs.setup }}" "/DMyAppVersion=$env:VERSION" installer.iss'
+
+      - name: Publier dans la release
+        run: gh release upload $env:TAG "dist\${{ steps.names.outputs.setup }}.exe" "dist\${{ steps.names.outputs.zip }}" --clobber
+
+  publish:
+    name: Publier la release
+    needs: [prepare, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+    steps:
+      - name: Rendre la release visible
+        run: gh release edit "$TAG" --draft=false
+
+      - name: Ne garder que les 5 derniers builds de test
+        if: ${{ github.ref_type != 'tag' }}
+        run: |
+          gh release list --limit 100 --json tagName,isPrerelease,createdAt \
+            --jq '[.[] | select(.isPrerelease and (.tagName | startswith("desktop-build-")))]
+                  | sort_by(.createdAt) | reverse | .[5:] | .[].tagName' \
+          | while read -r old; do
+              gh release delete "$old" --yes --cleanup-tag
+            done
