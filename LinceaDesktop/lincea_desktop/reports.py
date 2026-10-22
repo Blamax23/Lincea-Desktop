@@ -226,7 +226,8 @@ def log_tail(chars: int = MAX_EXCERPT) -> str:
             text = f.read().decode("utf-8", "replace")
     except OSError:
         return ""
-    return scrub(text)[-chars:]
+    # Fins de ligne Windows (\r\n) ramenees a \n : un seul format affiche par le site.
+    return scrub(text.replace("\r\n", "\n"))[-chars:]
 
 
 def excerpt(trace: str = "") -> str:

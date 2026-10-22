@@ -72,6 +72,11 @@ def test_scrub_current_home_and_emails():
     assert out == "~/x.log envoye par <e-mail>"
 
 
+def test_windows_line_endings_are_normalized(tmp_path):
+    reports.LOG_FILE.write_bytes(b"ligne 1\r\nligne 2\r\n")
+    assert reports.log_tail() == "ligne 1\nligne 2\n"
+
+
 def test_build_cleans_and_limits_everything():
     p = reports.build("error", f"Boom dans {Path.home()}/a.mp4\n" + "x" * 9000, error_type="ValueError",
                       context={"dossier": f"{Path.home()}/Tri", "gros": "y" * 20_000, "n": 3})
