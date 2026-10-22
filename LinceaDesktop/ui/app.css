@@ -565,3 +565,52 @@ body.touring .tour-btn { z-index: 101; }
 /* Libellé / champ / aide alignés d'une colonne à l'autre, même si un libellé passe sur deux lignes. */
 .sect .grid2 .fld, .sect .grid3 .fld { display: grid; grid-row: span 3; grid-template-rows: subgrid; align-items: end; row-gap: 7px; }
 .sect .grid2 .fld .hint, .sect .grid3 .fld .hint { align-self: start; }
+
+/* Signaler un problème */
+.report { display: grid; gap: 16px; max-width: 760px; padding-bottom: 72px; }
+.report .seg { justify-self: start; }
+.fld textarea {
+  width: 100%; min-height: 120px; padding: 9px 11px; border: 1px solid #c9c9c5; border-radius: 8px; background: var(--surface);
+  font: 400 15px / 1.45 var(--f); color: var(--ink); resize: vertical;
+}
+.fld textarea:hover { border-color: #a9a9a5; }
+.fld textarea:focus { outline: none; border-color: var(--acc); box-shadow: 0 0 0 3px color-mix(in srgb, var(--acc) 22%, transparent); }
+.r-preview > summary { cursor: pointer; font-size: var(--t1); width: max-content; }
+.r-pre { margin-top: 10px; max-height: 280px; overflow: auto; padding: 12px; border: 1px solid var(--sep); border-radius: 8px; background: var(--chrome);
+  font: 400 12px / 1.5 var(--m); white-space: pre-wrap; word-break: break-word; -webkit-user-select: text; user-select: text; }
+.r-need { font-size: var(--t1); line-height: 1.5; padding-left: 12px; border-left: 2px solid var(--warn); }
+.r-need[hidden] { display: none; }
+.r-actions { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.r-result { font-size: var(--t1); line-height: 1.45; }
+.r-result:empty { display: none; }
+.r-result.ok { color: var(--ok); font-weight: 500; }
+.r-result.err { color: var(--danger); }
+.r-result.wait { color: var(--warn); }
+.chk.line.off { opacity: 0.5; pointer-events: none; }
+.srow .badge { margin-left: auto; min-width: 18px; padding: 1px 6px; border-radius: 999px; background: var(--warn); color: #fff; font: 600 11px / 16px var(--f); text-align: center; }
+.srow .badge[hidden] { display: none; }
+dialog.crash { padding: 0; width: min(540px, calc(100% - 48px)); color: var(--ink); box-shadow: 0 30px 80px -20px rgba(28, 28, 30, 0.45); }
+dialog.crash::backdrop { background: rgba(28, 28, 30, 0.28); }
+dialog.crash .fbody { display: grid; gap: 12px; padding: 20px; }
+dialog.crash h2 { font-size: var(--t3); }
+.crash-msg { font-size: 12.5px; line-height: 1.45; padding: 10px 12px; border-radius: 8px; background: color-mix(in srgb, var(--danger) 6%, #fff); color: var(--danger); word-break: break-word; }
+.crash-opts { display: grid; gap: 10px; }
+.r-drop { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border: 1.5px dashed #c9c9c5; border-radius: 10px; background: var(--chrome); font-size: var(--t1); color: var(--ink2); line-height: 1.45; }
+.r-drop .ic { width: 20px; height: 20px; flex: none; }
+.r-drop.over { border-color: var(--acc); background: var(--tint); color: var(--acc); }
+.r-drop.full { opacity: 0.55; }
+.r-pick { border: 0; padding: 0; background: none; font: inherit; cursor: pointer; text-decoration: underline; }
+.r-shots { display: flex; flex-wrap: wrap; gap: 10px; list-style: none; margin: 0; padding: 0; }
+.r-shots:empty { display: none; }
+.r-shots li { position: relative; width: 150px; border: 1px solid var(--edge); border-radius: 8px; overflow: hidden; background: var(--surface); }
+.r-shots img { display: block; width: 100%; height: 92px; object-fit: cover; background: #ececE9; }
+.r-shots .meta { display: block; padding: 5px 8px; font: 400 11.5px / 1.3 var(--m); color: var(--ink2); }
+.r-shots .rm { position: absolute; top: 5px; right: 5px; width: 24px; height: 24px; display: grid; place-items: center; border: 0; border-radius: 50%; background: rgba(28, 28, 30, 0.72); color: #fff; cursor: pointer; }
+.r-shots .rm:hover { background: var(--danger); }
+.r-shots .rm .ic { width: 12px; height: 12px; stroke: currentColor; }
+.r-shots.small { margin-top: 10px; }
+.r-shots.small li { width: 110px; }
+.r-shots.small img { height: 66px; }
+.r-shots-warn { font-size: var(--t1); line-height: 1.5; padding-left: 12px; border-left: 2px solid var(--warn); }
+.r-shots-warn[hidden] { display: none; }
+.m-mode { grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); margin-bottom: 14px; padding: 0; border: 0; }

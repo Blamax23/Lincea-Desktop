@@ -18,8 +18,8 @@ def sorted_out(tmp_path, monkeypatch):
     (root / "_A_VERIFIER" / "7").mkdir(parents=True)
     (root / "_A_VERIFIER" / "7" / "C1.MP4").write_bytes(b"x")
     (root / "_PROGRESS.json").write_text("{}")
-    import montage
-    monkeypatch.setattr(montage, "get_video_duration", lambda p: 12.5)
+    from lincea_desktop import montage_engine
+    monkeypatch.setattr(montage_engine, "probe", lambda p: {"duration": 12.5})
     return root
 
 
@@ -55,13 +55,13 @@ def test_api_starts_a_montage_with_ordered_clips(sorted_out, monkeypatch, tmp_pa
     monkeypatch.setattr(sort_job, "KeepAwake", lambda: type("K", (), {"start": lambda s: None, "stop": lambda s: None})())
     seen = {}
 
-    def fake_build(items, metadata, out_path, model_path, margin, intro_max, on_event, stop_event):
-        seen.update(items=[i["path"] for i in items], meta=metadata, out=out_path, margin=margin)
+    def fake_build(items, metadata, out_path, model_path, margin, intro_max, on_event, stop_event, mode):
+        seen.update(items=[i["path"] for i in items], meta=metadata, out=out_path, margin=margin, mode=mode)
         on_event({"type": "auto_done", "output": out_path, "ok": True})
         return True
 
-    import montage
-    monkeypatch.setattr(montage, "build_auto_montage", fake_build)
+    from lincea_desktop import montage_engine
+    monkeypatch.setattr(montage_engine, "build_auto_montage", fake_build)
     models = tmp_path / "models"
     models.mkdir()
     (models / "apex-2.pt").write_bytes(b"")
@@ -70,7 +70,7 @@ def test_api_starts_a_montage_with_ordered_clips(sorted_out, monkeypatch, tmp_pa
     clips = [str(sorted_out / "12" / "C10.MP4"), str(sorted_out / "12" / "C9.MP4")]
     api = Api()
     assert api.start_montage({"clips": clips, "metadata": {"rallye": " Mont-Blanc "},
-                              "output": str(tmp_path / "film"), "margin": "1,5"}) == {"ok": True}
+                              "output": str(tmp_path / "film"), "margin": "1,5", "mode": "compact"}) == {"ok": True}
     events = []
     for _ in range(200):
         events += api.poll()["events"]
@@ -79,7 +79,7 @@ def test_api_starts_a_montage_with_ordered_clips(sorted_out, monkeypatch, tmp_pa
         time.sleep(0.02)
     assert seen["items"] == clips                     # l'ordre choisi est respecte
     assert seen["meta"]["rallye"] == "Mont-Blanc" and seen["out"].endswith("film.mp4")
-    assert seen["margin"] == 1.5
+    assert seen["margin"] == 1.5 and seen["mode"] == "compact"
     assert [e["type"] for e in events] == ["auto_done", "all_done"]
 
 

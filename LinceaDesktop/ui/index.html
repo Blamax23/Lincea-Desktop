@@ -50,6 +50,8 @@
   <symbol id="i-up" viewBox="0 0 16 16"><path d="M4 10 8 6l4 4"/></symbol>
   <symbol id="i-down2" viewBox="0 0 16 16"><path d="M4 6l4 4 4-4"/></symbol>
   <symbol id="i-x" viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></symbol>
+  <symbol id="i-image" viewBox="0 0 16 16"><rect x="1.75" y="2.75" width="12.5" height="10.5" rx="1.5"/><circle cx="5.5" cy="6.25" r="1.25"/><path d="m2 12 3.75-3.5 2.5 2.25L10.5 8.5 14 11.75"/></symbol>
+  <symbol id="i-flag" viewBox="0 0 16 16"><path d="M3.5 14.25V2.25M3.5 2.75h8.25l-1.75 3 1.75 3H3.5"/></symbol>
   <symbol id="i-lock" viewBox="0 0 16 16"><rect x="3" y="7" width="10" height="7" rx="1.5"/><path d="M5.25 7V5a2.75 2.75 0 0 1 5.5 0v2"/></symbol>
 </svg>
 
@@ -111,6 +113,10 @@
       <div class="side-sep"></div>
       <button class="srow" data-page="aide">
         <svg class="ic" aria-hidden="true"><use href="#i-help"/></svg><span class="sl">Aide</span>
+      </button>
+      <button class="srow" data-page="signaler">
+        <svg class="ic" aria-hidden="true"><use href="#i-flag"/></svg><span class="sl">Signaler un problème</span>
+        <span class="badge" id="nav-report-badge" hidden></span>
       </button>
     </nav>
     <div class="side-run" id="side-run" hidden>
@@ -470,6 +476,10 @@
           <section class="frag">
             <div class="fbar"><span class="t"><span class="step" id="m-step-3">3</span>Export</span><span class="chip" id="m-chip-3"></span></div>
             <div class="fbody">
+              <div class="checks tiles m-mode" role="radiogroup" aria-label="Mode du montage">
+                <label class="chk tile"><input type="radio" name="m-mode" value="rapide"><span><b>Rapide, qualité d'origine</b><small>Quelques secondes : la vidéo est copiée telle quelle, à sa fluidité d'origine. Fichier aussi lourd que les rushes.</small></span></label>
+                <label class="chk tile"><input type="radio" name="m-mode" value="compact"><span><b>Compact</b><small>Réencodé en 1080p 30 i/s : 3 à 5 fois plus léger, plus long à créer. Idéal pour l'envoi.</small></span></label>
+              </div>
               <div class="fld">
                 <label for="m-out">Fichier du montage</label>
                 <div class="pick">
@@ -571,9 +581,71 @@
           <p class="muted">Un problème ? Joins le journal de l'app à ton message : il aide à comprendre ce qui s'est passé.</p>
           <div class="v-start-btns">
             <button type="button" class="btn soft" id="h-logs"><svg class="ic"><use href="#i-folder"/></svg>Ouvrir le dossier du journal</button>
+            <button type="button" class="btn soft" data-goto="signaler"><svg class="ic"><use href="#i-flag"/></svg>Signaler un problème</button>
             <a href="#" class="btn ghost" data-site="fr#contact"><svg class="ic"><use href="#i-out"/></svg>Contacter le support</a>
           </div>
         </div>
+      </div>
+    </section>
+
+    <!-- ───── Page Signaler un problème ───── -->
+    <section class="page scroll" id="page-signaler" hidden aria-labelledby="r-h">
+      <header class="phead">
+        <div><h1 id="r-h">Signaler un problème</h1><p class="psub">Un bug, un résultat étrange, une idée : écris-nous, chaque message est lu.</p></div>
+      </header>
+      <div class="report">
+        <form class="frag sect" id="r-form" novalidate>
+          <div class="fbar"><span class="t"><svg class="ic acc" aria-hidden="true"><use href="#i-flag"/></svg>Ton message</span></div>
+          <div class="fbody rows">
+            <div class="seg" role="group" aria-label="Type de message">
+              <button type="button" data-cat="probleme" aria-pressed="true">Un problème</button>
+              <button type="button" data-cat="suggestion" aria-pressed="false">Une suggestion</button>
+            </div>
+            <div class="fld">
+              <label for="r-msg">Que s'est-il passé ?</label>
+              <textarea id="r-msg" rows="6" maxlength="4000" placeholder="Ex. : le tri s'arrête à la vidéo 12, avec le message « … »."></textarea>
+              <p class="hint">Ce que tu faisais, ce que tu attendais, ce qui s'est passé. La première ligne sert de titre. Évite d'y mettre des informations personnelles.</p>
+            </div>
+            <div class="fld">
+              <span class="lbl-t">Captures d'écran <small class="muted">(facultatif, 3 au plus)</small></span>
+              <div class="r-drop" id="r-drop">
+                <svg class="ic" aria-hidden="true"><use href="#i-image"/></svg>
+                <p>Colle une capture avec <kbd class="mod">⌘</kbd><kbd>V</kbd>, glisse-la ici, ou <button type="button" class="link r-pick" id="r-pick">choisis un fichier</button>.</p>
+                <input type="file" id="r-file" accept="image/png,image/jpeg,image/webp" multiple hidden>
+              </div>
+              <ul class="r-shots" id="r-shots" aria-label="Captures ajoutées"></ul>
+              <p class="note r-shots-warn" id="r-shots-warn" hidden>Une capture montre tout ce qui est à l'écran : vérifie qu'elle ne contient rien de privé.</p>
+              <p class="form-err" id="r-shots-err" role="alert"></p>
+            </div>
+            <label class="chk line"><input type="checkbox" id="r-attach">
+              <span><b>Joindre le journal complet de l'app</b><small>Fichier texte qui aide à comprendre le problème. Jamais d'images ni de vidéos ; ton dossier personnel y est remplacé par « ~ ».</small></span></label>
+            <details class="r-preview" id="r-preview">
+              <summary class="link">Voir exactement ce qui sera envoyé</summary>
+              <pre class="r-pre" id="r-pre"></pre>
+              <p class="hint" id="r-pre-att"></p>
+              <ul class="r-shots small" id="r-pre-shots"></ul>
+              <p class="hint" id="r-pre-size"></p>
+            </details>
+            <p class="form-err" id="r-too-big"></p>
+            <p class="note r-need" id="r-need">Pour envoyer, donne d'abord ton accord ci-dessous.</p>
+            <div class="r-actions">
+              <button type="submit" class="btn primary" id="r-send">Envoyer</button>
+              <p class="r-result" id="r-result" role="status"></p>
+            </div>
+          </div>
+        </form>
+
+        <section class="frag sect" id="r-consent">
+          <div class="fbar"><span class="t"><svg class="ic acc" aria-hidden="true"><use href="#i-lock"/></svg>Rapports d'erreur et confidentialité</span></div>
+          <div class="fbody rows">
+            <label class="chk line"><input type="checkbox" id="r-ok">
+              <span><b>J'accepte d'envoyer des rapports d'erreur à Lincea</b><small>Message d'erreur, version de l'app, système, identifiant de cet ordinateur, réglages techniques et fin du journal ; ton compte si tu es connecté ; les captures d'écran que tu ajoutes toi-même. Jamais les images ni les vidéos de tes rushes. Conservés 90 jours, uniquement pour corriger les erreurs. <a href="#" class="link" data-site="fr/legal/privacy">Politique de confidentialité</a></small></span></label>
+            <label class="chk line"><input type="checkbox" id="r-auto">
+              <span><b>Envoyer les erreurs sans me demander</b><small>Sinon, Lincea te montre chaque rapport avant de l'envoyer.</small></span></label>
+            <p class="hint" id="r-queue"></p>
+            <p class="hint">Tu peux retirer ton accord à tout moment en décochant la case : plus rien n'est envoyé, et les rapports en attente sont supprimés. Pour effacer ceux déjà envoyés : « Mon espace » → Rapports d'erreur, sur lincea.ai.</p>
+          </div>
+        </section>
       </div>
     </section>
   </main>
@@ -625,6 +697,31 @@
     <div class="recap-foot">
       <button type="button" class="btn" id="ask-no">Annuler</button>
       <button type="submit" class="btn primary" id="ask-yes" value="ok">OK</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="frag crash" id="crash" aria-labelledby="crash-h">
+  <form method="dialog">
+    <div class="fbody">
+      <h2 id="crash-h"></h2>
+      <p class="muted" id="crash-p"></p>
+      <p class="crash-msg mono" id="crash-msg"></p>
+      <details class="r-preview">
+        <summary class="link">Voir exactement ce qui sera envoyé</summary>
+        <pre class="r-pre" id="crash-pre"></pre>
+      </details>
+      <div class="crash-opts" id="crash-opts">
+        <label class="chk line" id="crash-ok-l"><input type="checkbox" id="crash-ok">
+          <span><b>J'accepte d'envoyer des rapports d'erreur à Lincea</b><small>Jamais les images ni les vidéos de tes rushes ; conservés 90 jours. <a href="#" class="link" data-site="fr/legal/privacy">Politique de confidentialité</a></small></span></label>
+        <label class="chk line"><input type="checkbox" id="crash-auto">
+          <span><b>Les prochaines fois, envoyer sans me demander</b></span></label>
+      </div>
+      <p class="r-result" id="crash-result" role="status"></p>
+    </div>
+    <div class="recap-foot">
+      <button type="button" class="btn" id="crash-no">Ne pas envoyer</button>
+      <button type="submit" class="btn primary" id="crash-yes">Envoyer le rapport</button>
     </div>
   </form>
 </dialog>

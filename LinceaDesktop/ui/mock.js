@@ -83,6 +83,12 @@
   function prune() { for (const k of Object.keys(fs)) if (k.startsWith("_A_VERIFIER/") && !fs[k].length) delete fs[k]; }
   function findFile(rel) { const i = rel.lastIndexOf("/"); return [rel.slice(0, i), rel.slice(i + 1)]; }
 
+  const R = { consent: false, auto: false, queued: 0, pending: q.has("crash") ? [{ id: "c1", kind: "crash", occurrences: 2,
+    title: "KeyError: 'number'", created: "2026-10-21T08:12:00Z", attach_log: false,
+    preview: JSON.stringify({ kind: "crash", message: "KeyError: 'number'\n\nTraceback (most recent call last):\n  File \"~/Lincea/engine.py\", line 812, in decide_passage", error_type: "KeyError", app_version: "dev", platform: "macOS 15.2 arm64", context: { thread: "principal", where: "engine.py:decide_passage" }, consent: { given: true, version: "2026-10" } }, null, 2) }] : [] };
+  let shots = [];
+  const rep = () => ({ ...R, consent_version: "2026-10", privacy_path: "fr/legal/privacy", pending: [...R.pending] });
+
   window.LinceaMock = {
     verify_open: async () => tree(),
     verify_pick: async () => tree(),
@@ -133,7 +139,28 @@
     open_logs: async () => true,
     count_media: async (folder, mode) => (folder ? (mode === "photo" ? 0 : 142) : null),
 
+    // ── Signaler un problème (?crash : un plantage attend une décision) ──
+    report_status: async () => rep(),
+    report_set_consent: async (g) => { R.consent = !!g; if (!g) { R.auto = false; R.pending = []; } return rep(); },
+    report_set_auto: async (on) => { R.auto = !!on && R.consent; return rep(); },
+    report_images: async () => ({ images: [...shots] }),
+    report_add_image: async (dataUrl) => { if (shots.length >= 3) return { error: "3 captures au plus : retires-en une d'abord." };
+      const img = await new Promise((r) => { const i = new Image(); i.onload = () => r(i); i.src = dataUrl; });
+      const x = { id: Math.random().toString(16).slice(2).padEnd(32, "0"), thumb: dataUrl, size: Math.round(dataUrl.length * 0.75 * 0.6), width: img.naturalWidth, height: img.naturalHeight };
+      shots.push(x); return { image: { ...x } }; },
+    report_remove_image: async (id) => { shots = shots.filter((x) => x.id !== id); return { images: [...shots] }; },
+    report_preview: async (f) => ({ images: shots.filter((x) => (f.images || []).includes(x.id)).map((x, i) => ({ ...x, name: `capture-${i + 1}.jpg` })),
+      total: 2400 + shots.reduce((t, x) => t + x.size, 0) + (f.attach_log ? 182400 : 0), too_big: false, too_big_message: "", json: JSON.stringify({ kind: "feedback", message: f.message || "…", app_version: "dev", platform: "macOS 15.2 arm64",
+      context: { category: f.category, page: f.page, license: true }, log_excerpt: "2026-10-21 10:02:11 INFO rallye.desktop: Tri de ~/Rallyes/ES1 …",
+      consent: { given: true, version: "2026-10" } }, null, 2), attachment: f.attach_log ? { name: "lincea.log", size: 182400 } : null }),
+    report_send: async (f) => { await wait(500); shots = []; if (!R.consent) return { status: "rejected", message: "Donne ton accord pour envoyer des rapports." };
+      return q.has("offline") ? { status: "retry", message: "Hors ligne : le rapport partira dès que possible." } : { status: "sent", reference: "R-7F3A2C", message: "Merci, référence R-7F3A2C" }; },
+    report_decide: async (id, send) => { R.pending = R.pending.filter((p) => p.id !== id); await wait(300);
+      return { ...(send ? { status: "sent", reference: "R-1B9E04", message: "Merci, référence R-1B9E04" } : { status: "dropped" }), reports: rep() }; },
+    report_ui_error: async () => rep(),
+
     bootstrap: async () => ({
+      reports: rep(),
       license_required: true,
       license: q.has("login") ? { valid: false } : lic,
       demo_login: true,

@@ -13,6 +13,8 @@ from pathlib import Path
 from rallye_common import (PHOTO_EXTENSIONS, dedupe_dest_path, is_valid_number, media_in,
                            natural_key, rename_sidecar, sidecars_of)
 
+from .winsupport import is_reserved_name, retry_on_lock
+
 DOUBT = "_A_VERIFIER"
 NORES = "_SANS_RESULTAT"
 ILLEGIBLE = "_ILLISIBLE"
@@ -125,6 +127,8 @@ class Verifier:
                               "(/ \\ : * ? \" < > |).")
         if target.startswith("_"):
             raise VerifyError("Les noms qui commencent par « _ » sont réservés à Lincea.")
+        if is_reserved_name(target):
+            raise VerifyError(f"« {target} » est un nom réservé par Windows : choisis-en un autre.")
         if is_valid_number(target.upper()):
             target = target.upper()
         for existing in self.numbers():
@@ -147,10 +151,12 @@ class Verifier:
         # Nom deja pris dans la cible (deux cartes SD avec un C0001.MP4) : on
         # renomme au lieu d'ecraser, et les images suivent le nouveau nom.
         new_clip = dedupe_dest_path(dest / clip.name)
-        shutil.move(str(clip), str(new_clip))
+        # retry_on_lock : sous Windows, un fichier tenu un instant (antivirus,
+        # apercu de l'Explorateur) refuse d'etre deplace (WinError 32).
+        retry_on_lock(shutil.move, str(clip), str(new_clip))
         for f in sidecars:
             name = rename_sidecar(f.stem, clip.stem, new_clip.stem) + f.suffix
-            shutil.move(str(f), str(dedupe_dest_path(dest / name)))
+            retry_on_lock(shutil.move, str(f), str(dedupe_dest_path(dest / name)))
         self._prune(clip.parent)
         return {"rel": self.rel(new_clip), "folder": target}
 
@@ -173,10 +179,12 @@ class Verifier:
         dest.mkdir(parents=True, exist_ok=True)
         sidecars = sidecars_of(clip)
         new_clip = dedupe_dest_path(dest / clip.name)
-        shutil.move(str(clip), str(new_clip))
+        # retry_on_lock : sous Windows, un fichier tenu un instant (antivirus,
+        # apercu de l'Explorateur) refuse d'etre deplace (WinError 32).
+        retry_on_lock(shutil.move, str(clip), str(new_clip))
         for f in sidecars:
             name = rename_sidecar(f.stem, clip.stem, new_clip.stem) + f.suffix
-            shutil.move(str(f), str(dedupe_dest_path(dest / name)))
+            retry_on_lock(shutil.move, str(f), str(dedupe_dest_path(dest / name)))
         self._prune(clip.parent)
         return {"rel": self.rel(new_clip)}
 
@@ -189,7 +197,7 @@ class Verifier:
         remaining = media_in(folder)
         if remaining:
             raise VerifyError(f"Vide-le d'abord : {len(remaining)} fichier(s) encore dedans.")
-        shutil.rmtree(folder)
+        retry_on_lock(shutil.rmtree, folder)
 
     def delete(self, rel: str) -> None:
         clip = self.path(rel)
@@ -197,7 +205,7 @@ class Verifier:
             raise VerifyError("Ce fichier n'existe plus.")
         folder = clip.parent
         for f in [clip] + sidecars_of(clip):
-            f.unlink(missing_ok=True)
+            retry_on_lock(f.unlink, missing_ok=True)
         self._prune(folder)
 
     def create(self, name: str) -> str:

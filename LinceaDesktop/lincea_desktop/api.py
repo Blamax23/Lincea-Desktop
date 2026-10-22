@@ -8,6 +8,7 @@ Regles :
 - une erreur attendue est renvoyee en {"error": "..."} (affichable tel quel),
   jamais levee.
 """
+import base64
 import subprocess
 import sys
 import threading
@@ -16,17 +17,18 @@ from pathlib import Path
 
 import licensing
 import ai_models
-from edition import LICENSE_REQUIRED
 from app_common import detect_machine, PRESETS
 from log_setup import get_logger
 
-from . import montage_job, sort_job
+from . import account, montage_job, reports, sort_job
+from .edition import LICENSE_REQUIRED
 from .media_server import MediaServer
 from .verify import Verifier, VerifyError
 
 log = get_logger("desktop")
 
 SITE_URL = "https://lincea.ai"
+FLUSH_EVERY = 600   # s : nouvel essai des remontees en attente
 
 
 def _license_info(lic):
@@ -38,6 +40,10 @@ def _license_info(lic):
             "features": list(lic.features or []) if valid else []}
 
 
+class JavaScriptError(Exception):
+    """Erreur non geree remontee par l'interface (window.onerror)."""
+
+
 class Api:
     def __init__(self):
         self._window = None
@@ -47,7 +53,10 @@ class Api:
         self._machine_ready = threading.Event()
         self._verifier = None
         self._media = None
+        self._flush_now = threading.Event()
+        reports.clear_captures()   # captures d'une session precedente, jamais envoyees
         threading.Thread(target=self._detect, daemon=True).start()
+        threading.Thread(target=self._flush_loop, daemon=True, name="remontees").start()
 
     def _detect(self):
         try:
@@ -57,6 +66,18 @@ class Api:
             self._machine = {"gpu": "cpu", "preset": "Rapide", "why": "config indéterminée",
                              "ram_gb": 0, "cores": 0}
         self._machine_ready.set()
+
+    def _flush_loop(self):
+        """Envoie les remontees en attente (si l'utilisateur a donne son
+        accord) au lancement, puis toutes les 10 min ou a la demande."""
+        self._flush_now.wait(timeout=5)
+        while True:
+            self._flush_now.clear()
+            try:
+                reports.flush(self._license, account.refresh_session)
+            except Exception:
+                log.exception("Envoi des remontees en attente impossible")
+            self._flush_now.wait(timeout=FLUSH_EVERY)
 
     def _gpu(self):
         self._machine_ready.wait(timeout=10)
@@ -77,6 +98,7 @@ class Api:
             "presets": list(PRESETS),
             "site_url": SITE_URL,
             "platform": sys.platform,
+            "reports": reports.status(),
         }
 
     def machine(self):
@@ -89,8 +111,8 @@ class Api:
     # ── Compte ─────────────────────────────────────────────────────────────
     def login(self, email, password):
         try:
-            self._license = licensing.login(email or "", password or "")
-        except licensing.LoginError as exc:
+            self._license = account.login(email or "", password or "")
+        except (account.LoginError, licensing.LoginError) as exc:
             return {"error": str(exc)}
         except Exception as exc:
             log.exception("Connexion impossible")
@@ -98,11 +120,11 @@ class Api:
         info = _license_info(self._license)
         if not info["valid"]:
             return {"error": "Licence invalide ou expirée."}
+        self._flush_now.set()   # remontees faites avant la connexion : maintenant avec le compte
         return {"license": info}
 
     def logout(self):
-        licensing.logout()
-        self._license = licensing.License()
+        self._license = account.logout()
         return {"license": _license_info(self._license)}
 
     # ── Reglages ───────────────────────────────────────────────────────────
@@ -173,7 +195,8 @@ class Api:
             return {"error": "Ta licence ne comprend pas le tri."}
         sort_job.save_settings(settings or {})
         try:
-            self._job = sort_job.start_sort(settings or {}, self._gpu())
+            self._job = sort_job.start_sort(settings or {}, self._gpu(),
+                                            (self._machine or {}).get("ram_gb"))
         except ValueError as exc:
             return {"error": str(exc)}
         return {"ok": True}
@@ -325,7 +348,7 @@ class Api:
         try:
             self._job = montage_job.start_montage(p.get("clips") or [], p.get("metadata") or {},
                                                   p.get("output") or "", p.get("margin"),
-                                                  p.get("intro_max"))
+                                                  p.get("intro_max"), p.get("mode") or "rapide")
         except ValueError as exc:
             return {"error": str(exc)}
         return {"ok": True}
@@ -345,3 +368,79 @@ class Api:
         except Exception as exc:
             return {"error": str(exc)}
         return True
+
+    # ── Signaler un probleme / rapports d'erreur ───────────────────────────
+    def report_status(self):
+        return reports.status()
+
+    def report_set_consent(self, given):
+        st = reports.set_consent(bool(given))
+        if st["consent"]:
+            self._flush_now.set()
+        return st
+
+    def report_set_auto(self, on):
+        st = reports.set_auto(bool(on))
+        self._flush_now.set()
+        return st
+
+    def _feedback(self, form):
+        f = form or {}
+        category = "suggestion" if f.get("category") == "suggestion" else "probleme"
+        lic = self._license
+        context = {"category": category, "page": str(f.get("page") or "")[:40],
+                   "license": (lic.plan or "valide") if lic and lic.is_valid() else "aucune",
+                   "gpu": (self._machine or {}).get("gpu"),
+                   "ram": f"{self._machine['ram_gb']} Go" if (self._machine or {}).get("ram_gb") else None}
+        ids = [str(i) for i in (f.get("images") or [])][:reports.MAX_IMAGES]
+        return str(f.get("message") or ""), context, bool(f.get("attach_log")), ids
+
+    def report_preview(self, form):
+        """Ce qui partira si l'utilisateur valide le formulaire."""
+        message, context, attach, ids = self._feedback(form)
+        return reports.preview(reports.build("feedback", message or "…", context=context),
+                               attach, ids)
+
+    def report_send(self, form):
+        message, context, attach, ids = self._feedback(form)
+        res = reports.submit("feedback", message, context, attach, self._license,
+                             account.refresh_session, ids)
+        if res["status"] in ("sent", "retry"):
+            reports.clear_captures()   # copiees dans la file : le formulaire repart a vide
+        return res
+
+    def report_add_image(self, data_url):
+        """Capture collee (Ctrl+V / ⌘V), glissee ou choisie : « data:image/...;base64,... »."""
+        try:
+            head, _, b64 = str(data_url or "").partition(",")
+            if not head.startswith("data:image/") or ";base64" not in head:
+                raise reports.CaptureError("Seules les images sont acceptées.")
+            raw = base64.b64decode(b64, validate=False)
+            return {"image": reports.add_capture(raw)}
+        except reports.CaptureError as exc:
+            return {"error": str(exc)}
+        except (ValueError, OSError) as exc:
+            log.exception("Capture d'ecran illisible")
+            return {"error": f"Capture illisible : {exc}"}
+
+    def report_remove_image(self, image_id):
+        reports.remove_capture(str(image_id or ""))
+        return {"images": reports.captures()}
+
+    def report_images(self):
+        """Captures deja ajoutees (formulaire rouvert)."""
+        return {"images": reports.captures()}
+
+    def report_decide(self, item_id, send):
+        """Plantage montre au lancement : l'envoyer (maintenant) ou l'oublier."""
+        res = reports.decide(str(item_id or ""), bool(send))
+        if res["status"] == "approved":
+            res = reports.send_now(str(item_id), self._license, account.refresh_session)
+        return {**res, "reports": reports.status()}
+
+    def report_ui_error(self, message, stack=""):
+        """Erreur JavaScript non geree dans l'interface."""
+        err = JavaScriptError(str(message or "Erreur de l'interface")[:500])
+        reports.capture(err, kind="error", context={"step": "interface"}, where_hint="app.js",
+                        trace=f"JavaScriptError: {message}\n{str(stack or '')[:6000]}")
+        return reports.status()

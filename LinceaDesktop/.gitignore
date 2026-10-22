@@ -1,3 +1,10 @@
 __pycache__/
 .pytest_cache/
 .DS_Store
+# Build Windows (build_windows.bat, CI)
+.venv_build_exe/
+build/
+dist/
+bin/
+autotest.json
+lincea_desktop/edition.py.bak

@@ -18,6 +18,8 @@ from app_common import (MODELS_DIR, CACHE_DIR, PRESETS, KeepAwake, human_duratio
                         load_timing_stats, save_timing_stats, _BASE_SEC, _OCR_FACTOR)
 from log_setup import get_logger
 
+from . import reports
+
 log = get_logger("desktop")
 
 OCR_KEY = "server"   # seul OCR propose (comme dans l'app actuelle)
@@ -47,7 +49,10 @@ DEFAULT_SETTINGS = {
     "tours_seen": {},
     # Page Monter : ce qui ne change pas d'un numero a l'autre.
     "montage": {"rallye": "", "date": "", "monteur": "", "logo": "", "logo_name": "",
-                "margin": "2", "intro_max": "7"},
+                "margin": "2", "intro_max": "7",
+                # « rapide » : video copiee (qualite d'origine, fichier lourd) ;
+                # « compact » : reencodee en 1080p 30 i/s (plus long, 3 a 5 x plus leger).
+                "mode": "rapide"},
 }
 
 
@@ -220,9 +225,13 @@ class Job:
         self.started = time.monotonic()
         self.running = True
         self.output_dir = None
+        # Contexte technique joint a une remontee d'erreur (jamais de chemin).
+        self.context = {"step": kind}
         self._keep_awake = KeepAwake()
 
     def emit(self, event: dict):
+        if event.get("type") == "video_start" and event.get("video_name"):
+            self.context["file"] = Path(str(event["video_name"])).name   # fichier en cours (nom seul)
         # Aller-retour JSON : l'interface ne recoit que des types simples.
         self.events.put(json.loads(json.dumps(event, default=str)))
 
@@ -249,6 +258,7 @@ class Job:
                 target()
             except Exception as exc:
                 log.exception("Traitement interrompu par une erreur")
+                reports.capture(exc, kind="error", context=self.context)
                 self.emit({"type": "fatal", "error": str(exc)})
             finally:
                 self._keep_awake.stop()
@@ -258,7 +268,7 @@ class Job:
         threading.Thread(target=worker, daemon=True).start()
 
 
-def start_sort(settings: dict, gpu: str) -> Job:
+def start_sort(settings: dict, gpu: str, ram_gb=None) -> Job:
     """Lance le tri. Leve ValueError si les reglages sont incomplets."""
     media_mode, model_path, params = build_params(settings)
     out = Path(settings["output_dir"])
@@ -267,6 +277,7 @@ def start_sort(settings: dict, gpu: str) -> Job:
     sig = run_signature(gpu, params.get("yolo_imgsz", 512))
     job = Job("tri")
     job.output_dir = str(out)
+    job.context.update(run_context(settings, gpu, ram_gb))
 
     def on_event(e):
         job.emit(e)
@@ -290,6 +301,44 @@ def start_sort(settings: dict, gpu: str) -> Job:
     return job
 
 
+def preset_name(adv: dict) -> str:
+    """Preregalge correspondant aux parametres avances, ou « Personnalisé »."""
+    for name, values in PRESETS.items():
+        if all(str((adv or {}).get(k, "")).strip() == str(v) for k, v in values.items()):
+            return name
+    return "Personnalisé"
+
+
+def run_context(settings: dict, gpu: str, ram_gb=None) -> dict:
+    """Contexte d'une remontee d'erreur pendant un tri : valeurs simples, avec
+    les cles que le site affiche en clair (mode, videos/photos, preset, gpu,
+    model, ocr, os, ram) ; jamais les dossiers ni la liste des engages."""
+    from . import site_api
+    mode = "photo" if settings.get("mode") == "photo" else "video"
+    adv = settings.get("adv") or {}
+    ctx = {
+        "mode": mode,
+        "videos" if mode == "video" else "photos":
+            count_media(settings.get("input_dir") or "", mode),
+        "preset": preset_name(adv),
+        "gpu": gpu,
+        "model": settings.get("model_file") or "",
+        "ocr": OCR_KEY,
+        "os": site_api.platform_label(),
+        "ram": f"{ram_gb} Go" if ram_gb else None,
+        "resolution": _num(adv.get("yolo_imgsz"), int, ADVANCED["yolo_imgsz"][1]),
+        "multi_passage": bool(settings.get("multi_passage")),
+        "startlist": bool(settings.get("startlist_path")),
+        "startlist_strict": bool(settings.get("startlist_strict")),
+        "move": bool(settings.get("move")),
+        "resume": bool(settings.get("resume")),
+        "early_accept": bool(settings.get("early_accept")),
+        "fast_variants": bool(settings.get("fast_variants")),
+        "review_after": bool(settings.get("review_after")),
+    }
+    return {k: v for k, v in ctx.items() if v is not None}
+
+
 def start_review(settings: dict) -> Job:
     out = Path(settings.get("output_dir") or "")
     if not settings.get("output_dir") or not out.is_dir():
@@ -299,6 +348,7 @@ def start_review(settings: dict) -> Job:
                          "(fournie par l'abonnement).")
     job = Job("review")
     job.output_dir = str(out)
+    job.context.update({"model": settings.get("review_model") or "", "mode": settings.get("mode") or "video"})
     job._run(lambda: _run_review(job, out, settings.get("review_model") or "",
                                  settings.get("startlist_path")))
     return job

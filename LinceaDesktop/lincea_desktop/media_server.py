@@ -6,9 +6,14 @@ pywebview) ne peut pas lire directement les fichiers du disque.
 - uniquement les fichiers SOUS les dossiers ouverts (Verifier "v", Monter "m") ;
 - requetes partielles (Range) : indispensables pour avancer dans une video ;
 - /t/ : vignette JPEG reduite (photos de 24 Mpx, image d'une video sans crop),
-  mise en cache dans ~/.rallye_classifier/vignettes.
+  mise en cache dans ~/.rallye_classifier/vignettes. Sans OpenCV : sous
+  Windows, cv2 ne sait ni lire ni ecrire un chemin accentue (« Vidéos »,
+  C:\\Users\\Rémi) ; Pillow et ffmpeg, si ;
+- fichiers ouverts en partage complet (winsupport.open_shared) : Verifier peut
+  ranger la video pendant que le lecteur la charge, meme sous Windows.
 """
 import hashlib
+import subprocess
 import mimetypes
 import secrets
 import threading
@@ -16,8 +21,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import quote, unquote, urlsplit
 
+from fftools import FFMPEG
 from log_setup import get_logger
 from rallye_common import PHOTO_EXTENSIONS, VIDEO_EXTENSIONS
+
+from .winsupport import open_shared
 
 log = get_logger("desktop")
 
@@ -57,19 +65,13 @@ def make_thumbnail(path: Path, size: int = THUMB_SIZE):
             img.save(out, "JPEG", quality=82)
             return out
         if ext in VIDEO_EXTENSIONS:
-            import cv2
-            cap = cv2.VideoCapture(str(path))
-            frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
-            cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, int(frames * 0.4)))
-            ok, frame = cap.read()
-            cap.release()
-            if not ok:
-                return None
-            h, w = frame.shape[:2]
-            scale = size / max(h, w)
-            frame = cv2.resize(frame, (max(1, int(w * scale)), max(1, int(h * scale))))
-            cv2.imwrite(str(out), frame, [cv2.IMWRITE_JPEG_QUALITY, 82])
-            return out
+            from .montage_engine import probe
+            at = (probe(path).get("duration") or 0) * 0.4
+            res = subprocess.run(
+                [FFMPEG, "-v", "error", "-nostdin", "-y", "-ss", f"{at:.2f}", "-i", str(path),
+                 "-frames:v", "1", "-vf", f"scale={size}:{size}:force_original_aspect_ratio=decrease",
+                 "-q:v", "4", str(out)], capture_output=True, timeout=60)
+            return out if res.returncode == 0 and out.is_file() else None
     except Exception:
         log.exception("Vignette impossible pour %s", path)
     return None
@@ -128,8 +130,8 @@ class MediaServer:
                 return req.send_error(404)
         try:
             self._send_file(req, path, head)
-        except (BrokenPipeError, ConnectionResetError):
-            pass   # le lecteur video annule souvent ses requetes : normal
+        except ConnectionError:
+            pass   # le lecteur video annule souvent ses requetes : normal (Windows : 10053)
 
     @staticmethod
     def _send_file(req, path: Path, head):
@@ -165,7 +167,7 @@ class MediaServer:
         req.end_headers()
         if head:
             return
-        with open(path, "rb") as f:
+        with open_shared(path) as f:
             f.seek(start)
             left = length
             while left > 0:

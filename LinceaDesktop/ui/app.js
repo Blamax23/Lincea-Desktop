@@ -65,6 +65,8 @@
     $("#app").hidden = false;
     renderAccount();
     go("tri");
+    renderReports(boot.reports);
+    setTimeout(showPending, 900);
   }
 
   // ── Connexion / compte ─────────────────────────────────────────────────
@@ -124,6 +126,7 @@
     if (page !== "verifier") pauseMedia();
     if (page === "verifier") verifierEnter();
     if (page === "montage") montageEnter();
+    if (page === "signaler") reportEnter();
     if (page !== "verifier") autoTour(page);   // Vérifier : lancée une fois le dossier ouvert (ou non)
   }
 
@@ -136,11 +139,12 @@
       if (document.body.dataset.view !== "app" || ev.altKey) return;
       if (!(boot.platform === "darwin" ? ev.metaKey : ev.ctrlKey)) return;
       const page = { 1: "tri", 2: "verifier", 3: "montage" }[ev.key];
-      if (page && !$("#recap").open && !$("#ask").open) { ev.preventDefault(); go(page); }
+      if (page && !$("#recap").open && !$("#ask").open && !$("#crash").open) { ev.preventDefault(); go(page); }
     });
     bindVerifier();
     bindMontage();
     bindTour();
+    bindReports();
     $$("[data-goto]").forEach((b) => b.addEventListener("click", () => go(b.dataset.goto)));
     $("#h-logs").addEventListener("click", () => api.open_logs());
     if (boot.platform !== "darwin") $$("kbd.mod").forEach((k) => { k.textContent = "Ctrl"; });
@@ -436,6 +440,7 @@
     setFormLocked(false);
     $("#side-run").hidden = true;
     if (runKind === "tri" && lastSummary) showRecap(lastSummary);
+    else checkReports();
   }
 
   function setFormLocked(locked) {
@@ -856,6 +861,16 @@
     if (v) v.pause();
   }
 
+  /** Coupe la vidéo ET sa connexion au fichier, avant de le ranger ou de le
+   *  supprimer : sous Windows, un fichier en cours de lecture est verrouillé. */
+  function releaseMedia() {
+    for (const v of $$("#v-media video")) {
+      v.pause();
+      v.removeAttribute("src");
+      v.load();
+    }
+  }
+
   function selectFile(i) {
     if (i < 0 || i >= V.files.length) return;
     V.sel = i;
@@ -966,8 +981,9 @@
     if (!target) { toast("Tape le bon numéro ou le nom du dossier.", true); $("#v-target").focus(); return; }
     const from = V.folder;
     const index = V.sel;
+    releaseMedia();
     const res = await api.verify_move(f.rel, target);
-    if (res.error) { toast(res.error, true); return; }
+    if (res.error) { toast(res.error, true); selectFile(V.sel); return; }
     $("#v-target").blur();
     applyTree(res);
     const label = res.folder === "_SANS_RESULTAT" ? "Sans résultat" : res.folder;
@@ -994,6 +1010,7 @@
     const last = V.last;
     if (!last) return;
     V.last = null;
+    releaseMedia();
     const res = await api.verify_restore(last.rel, last.from);
     if (res.error) { toast(res.error, true); return; }
     applyTree(res);
@@ -1010,8 +1027,9 @@
     if (!ok) return;
     const from = V.folder;
     const index = V.sel;
+    releaseMedia();
     const res = await api.verify_delete(f.rel);
-    if (res.error) { toast(res.error, true); return; }
+    if (res.error) { toast(res.error, true); selectFile(V.sel); return; }
     applyTree(res);
     await afterChange(from, index);
     toast(`${f.name} supprimé.`);
@@ -1093,7 +1111,7 @@
     });
 
     document.addEventListener("keydown", (ev) => {
-      if (!isVerifier() || $("#v-main").hidden || $("#ask").open || $("#recap").open) return;
+      if (!isVerifier() || $("#v-main").hidden || $("#ask").open || $("#recap").open || $("#crash").open) return;
       if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
       const el = ev.target instanceof Element ? ev.target : document.body;
       const inTarget = el === $("#v-target");
@@ -1267,6 +1285,10 @@
         renderCard();
       });
     }
+    for (const r of $$('input[name="m-mode"]')) {
+      r.checked = r.value === (S.montage.mode || "rapide");
+      r.addEventListener("change", () => { if (r.checked) { S.montage.mode = r.value; saveSoon(); } });
+    }
     for (const el of $$("[data-mset]")) {
       el.value = S.montage[el.dataset.mset];
       el.addEventListener("input", () => { S.montage[el.dataset.mset] = el.value; saveSoon(); renderCard(); });
@@ -1347,7 +1369,7 @@
     meta.logo = S.montage.logo || "";
     M.output = $("#m-out").value.trim();
     const res = await api.start_montage({ clips: M.clips.map((c) => c.path), metadata: meta, output: M.output,
-      margin: S.montage.margin, intro_max: S.montage.intro_max });
+      margin: S.montage.margin, intro_max: S.montage.intro_max, mode: S.montage.mode || "rapide" });
     if (res.error) { $("#m-err").textContent = res.error; return; }
     M.running = true;
     running = true;
@@ -1402,6 +1424,7 @@
       $("#side-run").hidden = true;
       $("#m-stop").disabled = true;
       renderMontage();
+      checkReports();
       return;
     }
     setTimeout(montagePoll, POLL_MS);
@@ -1578,6 +1601,295 @@
       else if (ev.key === "ArrowLeft") { ev.preventDefault(); $("#tour-prev").click(); }
     }, true);
   }
+
+  // ── Signaler un problème / rapports d'erreur ───────────────────────────
+  // Rien ne part sans l'accord de l'utilisateur (case non cochée par défaut) ;
+  // une erreur ou un plantage est montré avant envoi, sauf envoi automatique.
+  let R = { consent: false, auto: false, queued: 0, pending: [] };
+  let rCat = "probleme";
+  let rPreviewTimer = null;
+  let rShots = [];               // captures ajoutées : { id, thumb, size, width, height }
+  const MAX_SHOTS = 3;
+  const SHOT_WIDTH = 1920;
+
+  function renderReports(st) {
+    if (st) R = st;
+    $("#r-ok").checked = R.consent;
+    $("#r-auto").checked = R.auto;
+    $("#r-auto").disabled = !R.consent;
+    $("#r-auto").closest("label").classList.toggle("off", !R.consent);
+    $("#r-need").hidden = R.consent;
+    $("#r-send").disabled = !R.consent;
+    const n = R.queued;
+    $("#r-queue").textContent = n ? `${n} rapport${n > 1 ? "s" : ""} en attente d'envoi : ${n > 1 ? "ils partiront" : "il partira"} dès que la connexion le permet.` : "";
+    const badge = $("#nav-report-badge");
+    badge.hidden = !R.pending.length;
+    badge.textContent = String(R.pending.length);
+  }
+
+  function reportForm() {
+    return { category: rCat, message: $("#r-msg").value, attach_log: $("#r-attach").checked, page: currentPage(),
+             images: rShots.map((x) => x.id) };
+  }
+
+  const ko = (n) => `${Math.max(1, Math.round(n / 1024))} Ko`;
+
+  function shotItem(x, removable) {
+    const li = document.createElement("li");
+    const img = document.createElement("img");
+    img.src = x.thumb;
+    img.alt = `Capture ${x.width} × ${x.height}`;
+    const meta = document.createElement("span");
+    meta.className = "meta";
+    meta.textContent = `${x.width}×${x.height} · ${ko(x.size)}`;
+    li.append(img, meta);
+    if (removable) {
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.className = "rm";
+      rm.title = "Retirer cette capture";
+      rm.setAttribute("aria-label", "Retirer cette capture");
+      rm.innerHTML = '<svg class="ic" aria-hidden="true"><use href="#i-x"/></svg>';
+      rm.addEventListener("click", () => removeShot(x.id));
+      li.append(rm);
+    }
+    return li;
+  }
+
+  function renderShots() {
+    $("#r-shots").replaceChildren(...rShots.map((x) => shotItem(x, true)));
+    $("#r-shots-warn").hidden = !rShots.length;
+    $("#r-drop").classList.toggle("full", rShots.length >= MAX_SHOTS);
+  }
+
+  /** Image du presse-papiers, glissée ou choisie : réduite ici (1920 px de large au
+   *  plus) pour un passage léger vers Python, qui l'enregistre en JPEG ~80 (1,5 Mo max). */
+  async function addShotFile(file) {
+    const err = $("#r-shots-err");
+    if (rShots.length >= MAX_SHOTS) { err.textContent = `${MAX_SHOTS} captures au plus : retires-en une d'abord.`; return; }
+    if (!file || !/^image\//.test(file.type)) { err.textContent = "Seules les images sont acceptées (PNG, JPEG, WebP)."; return; }
+    err.textContent = "";
+    let dataUrl;
+    try {
+      dataUrl = await shrinkImage(file);
+    } catch (e) {
+      err.textContent = "Cette image n'a pas pu être lue.";
+      return;
+    }
+    const res = await api.report_add_image(dataUrl);
+    if (res.error) { err.textContent = res.error; return; }
+    rShots.push(res.image);
+    renderShots();
+    refreshPreview();
+  }
+
+  async function shrinkImage(file) {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const i = new Image();
+        i.onload = () => resolve(i);
+        i.onerror = reject;
+        i.src = url;
+      });
+      const scale = Math.min(1, SHOT_WIDTH / img.naturalWidth);
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(img.naturalWidth * scale));
+      c.height = Math.max(1, Math.round(img.naturalHeight * scale));
+      const g = c.getContext("2d");
+      g.fillStyle = "#fff";            // transparence (PNG) : fond blanc, comme le JPEG final
+      g.fillRect(0, 0, c.width, c.height);
+      g.drawImage(img, 0, 0, c.width, c.height);
+      return c.toDataURL("image/jpeg", 0.92);
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  async function addShotFiles(files) {
+    for (const f of [...files].filter((x) => /^image\//.test(x.type))) await addShotFile(f);
+  }
+
+  async function removeShot(id) {
+    await api.report_remove_image(id);
+    rShots = rShots.filter((x) => x.id !== id);
+    $("#r-shots-err").textContent = "";
+    renderShots();
+    refreshPreview();
+  }
+
+  // Toujours calculé (taille totale à vérifier) ; affiché quand l'aperçu est ouvert.
+  async function refreshPreview() {
+    const res = await api.report_preview(reportForm());
+    $("#r-pre").textContent = res.json || "";
+    $("#r-pre-att").textContent = res.attachment
+      ? `Journal joint : ${res.attachment.name} (${ko(res.attachment.size)}, texte nettoyé).`
+      : "Aucun journal joint.";
+    const shots = res.images || [];
+    $("#r-pre-shots").replaceChildren(...shots.map((x) => shotItem(x, false)));
+    $("#r-pre-size").textContent = `${shots.length ? `${shots.length} capture${shots.length > 1 ? "s" : ""} (JPEG, 1920 px de large au plus). ` : "Aucune capture. "}Envoi total : ${ko(res.total || 0)} sur 4 Mo au plus.`;
+    $("#r-too-big").textContent = res.too_big ? res.too_big_message : "";
+    $("#r-send").disabled = !R.consent || !!res.too_big;
+  }
+
+  function setResult(el, res) {
+    el.className = `r-result ${res.status === "sent" ? "ok" : res.status === "retry" ? "wait" : "err"}`;
+    el.textContent = res.message || "";
+  }
+
+  async function reportEnter() {
+    renderReports(await api.report_status());
+    rShots = (await api.report_images()).images || [];
+    renderShots();
+    if (R.pending.length) showPending();
+  }
+
+  async function checkReports() {
+    renderReports(await api.report_status());
+    showPending();
+  }
+
+  function bindReports() {
+    $$("#r-form .seg button").forEach((b) => b.addEventListener("click", () => {
+      rCat = b.dataset.cat;
+      $$("#r-form .seg button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+      $("#r-msg").placeholder = rCat === "suggestion" ? "Ex. : pouvoir renommer un dossier de numéro depuis Vérifier." : "Ex. : le tri s'arrête à la vidéo 12, avec le message « … ».";
+      $("#r-msg").previousElementSibling.textContent = rCat === "suggestion" ? "Ton idée" : "Que s'est-il passé ?";
+      refreshPreview();
+    }));
+    $("#r-msg").addEventListener("input", () => { clearTimeout(rPreviewTimer); rPreviewTimer = setTimeout(refreshPreview, 400); });
+    $("#r-attach").addEventListener("change", refreshPreview);
+    // Captures : coller (⌘V / Ctrl+V n'importe où sur la page), glisser-déposer, ou choisir.
+    document.addEventListener("paste", (ev) => {
+      if (currentPage() !== "signaler" || document.body.dataset.view !== "app") return;
+      const files = [...(ev.clipboardData ? ev.clipboardData.items : [])]
+        .filter((it) => it.kind === "file" && /^image\//.test(it.type)).map((it) => it.getAsFile()).filter(Boolean);
+      if (!files.length) return;                 // du texte : collage normal
+      ev.preventDefault();
+      addShotFiles(files);
+    });
+    const drop = $("#r-drop");
+    const form = $("#r-form");
+    form.addEventListener("dragover", (ev) => {
+      if (![...ev.dataTransfer.types].includes("Files")) return;
+      ev.preventDefault();
+      drop.classList.add("over");
+    });
+    form.addEventListener("dragleave", (ev) => { if (!form.contains(ev.relatedTarget)) drop.classList.remove("over"); });
+    form.addEventListener("drop", (ev) => {
+      if (!ev.dataTransfer.files.length) return;
+      ev.preventDefault();
+      drop.classList.remove("over");
+      addShotFiles(ev.dataTransfer.files);
+    });
+    $("#r-pick").addEventListener("click", () => $("#r-file").click());
+    $("#r-file").addEventListener("change", async (ev) => {
+      await addShotFiles(ev.target.files);
+      ev.target.value = "";
+    });
+    $("#r-preview").addEventListener("toggle", refreshPreview);
+    $("#r-ok").addEventListener("change", async (ev) => {
+      renderReports(await api.report_set_consent(ev.target.checked));
+    });
+    $("#r-auto").addEventListener("change", async (ev) => {
+      renderReports(await api.report_set_auto(ev.target.checked));
+    });
+    $("#r-form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const out = $("#r-result");
+      if (!$("#r-msg").value.trim()) { setResult(out, { status: "rejected", message: "Décris le problème en quelques mots." }); $("#r-msg").focus(); return; }
+      const btn = $("#r-send");
+      btn.disabled = true;
+      btn.textContent = "Envoi…";
+      const res = await api.report_send(reportForm());
+      btn.textContent = "Envoyer";
+      setResult(out, res);
+      if (res.status === "sent" || res.status === "retry") {
+        $("#r-msg").value = "";
+        $("#r-attach").checked = false;
+        $("#r-preview").open = false;
+        rShots = [];
+        renderShots();
+        $("#r-too-big").textContent = "";
+      }
+      renderReports(await api.report_status());
+    });
+
+    const yes = $("#crash-yes");
+    $("#crash-ok").addEventListener("change", () => { yes.disabled = !$("#crash-ok").checked; });
+    $("#crash-no").addEventListener("click", async () => {
+      const item = $("#crash").item;
+      $("#crash").close();
+      if (item) renderReports((await api.report_decide(item.id, false)).reports);
+      setTimeout(showPending, 300);
+    });
+    $("#crash").addEventListener("cancel", (ev) => { ev.preventDefault(); $("#crash-no").click(); });
+    $("#crash form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const d = $("#crash");
+      if (!d.item) { d.close(); setTimeout(showPending, 300); return; }   // « Fermer » après l'envoi
+      yes.disabled = true;
+      if (!R.consent) renderReports(await api.report_set_consent(true));
+      if ($("#crash-auto").checked) renderReports(await api.report_set_auto(true));
+      const res = await api.report_decide(d.item.id, true);
+      renderReports(res.reports);
+      d.item = null;
+      $("#crash-opts").hidden = true;
+      $("#crash-no").hidden = true;
+      setResult($("#crash-result"), res);
+      yes.textContent = "Fermer";
+      yes.disabled = false;
+      yes.focus();
+    });
+  }
+
+  /** Montre la prochaine erreur ou le prochain plantage en attente d'une décision. */
+  function showPending(tries = 0) {
+    const item = R.pending[0];
+    const d = $("#crash");
+    if (!item || d.open || document.body.dataset.view !== "app") return;
+    if (running || $("#ask").open || $("#recap").open || !$("#tour").hidden) {
+      if (tries < 20) setTimeout(() => showPending(tries + 1), 3000);
+      return;
+    }
+    d.item = item;
+    const crash = item.kind === "crash";
+    $("#crash-h").textContent = crash ? "Lincea s'est arrêté de façon inattendue" : "Une erreur a interrompu le traitement";
+    const times = item.occurrences > 1 ? ` (survenu ${item.occurrences} fois)` : "";
+    $("#crash-p").textContent = (crash ? `Lors de la dernière utilisation, une erreur a fermé l'application${times}.` : `Le traitement s'est arrêté sur une erreur${times}.`) +
+      " Envoyer le rapport nous aide à la corriger.";
+    $("#crash-msg").textContent = item.title;
+    $("#crash-pre").textContent = item.preview;
+    $("#crash-opts").hidden = false;
+    $("#crash-ok-l").hidden = R.consent;
+    $("#crash-ok").checked = false;
+    $("#crash-auto").checked = false;
+    $("#crash-result").textContent = "";
+    $("#crash-no").hidden = false;
+    const yes = $("#crash-yes");
+    yes.textContent = "Envoyer le rapport";
+    yes.disabled = !R.consent;
+    pauseMedia();
+    d.showModal();
+    $("#crash-no").focus();
+  }
+
+  // Erreurs JavaScript non gérées (et appels Python qui ont échoué) : en file,
+  // montrées ensuite comme les autres. Une seule fois par message et par session.
+  const uiErrors = new Set();
+  function reportUiError(message, stack) {
+    if (!api || !api.report_ui_error || !message) return;
+    const key = String(message).slice(0, 200);
+    if (uiErrors.has(key) || uiErrors.size >= 20) return;
+    uiErrors.add(key);
+    Promise.resolve(api.report_ui_error(String(message), String(stack || "")))
+      .then((st) => { if (st) renderReports(st); }).catch(() => {});
+  }
+  addEventListener("error", (ev) => reportUiError(ev.message, ev.error && ev.error.stack));
+  addEventListener("unhandledrejection", (ev) => {
+    const r = ev.reason;
+    reportUiError(r && r.message ? r.message : String(r), r && r.stack);
+  });
 
   // ── Formats ────────────────────────────────────────────────────────────
   function clock(sec) {

@@ -1,9 +1,10 @@
 """Page Monter, cote Python : clips d'un dossier de numero, sortie par
 defaut, lancement du montage automatique (classifier/src/montage.py).
 
-Meme moteur que l'app actuelle : chaque clip est coupe au passage de la
-voiture (detection), le premier garde son debut sous la carte de
-presentation, puis tout est assemble.
+Moteur : montage_engine.py (meme rendu que classifier/src/montage.py, mais
+fenetres reprises du tri, detection allegee et encodage materiel). Chaque
+clip est coupe au passage de la voiture, le premier garde son debut sous la
+carte de presentation, puis tout est assemble.
 """
 import shutil
 from pathlib import Path
@@ -28,14 +29,15 @@ def resolve_model():
 
 
 def list_clips(folder: str) -> list:
-    """Videos du dossier (pas les sous-dossiers), dans l'ordre naturel des noms."""
-    from montage import get_video_duration
+    """Videos du dossier (pas les sous-dossiers), dans l'ordre naturel des noms.
+    Duree lue par ffprobe (cv2 echoue sur les chemins accentues sous Windows)."""
+    from .montage_engine import probe
     root = Path(folder or "")
     if not root.is_dir():
         raise ValueError("Dossier introuvable.")
     clips = [p for p in root.iterdir()
              if p.is_file() and p.suffix.lower() in VIDEO_EXTENSIONS and not p.name.startswith((".", "_"))]
-    return [{"path": str(p), "name": p.name, "duration": round(get_video_duration(str(p)), 2)}
+    return [{"path": str(p), "name": p.name, "duration": round(probe(p).get("duration") or 0.0, 2)}
             for p in sorted(clips, key=lambda p: natural_key(p.name))]
 
 
@@ -96,7 +98,8 @@ def _num(v, default):
         return default
 
 
-def start_montage(clips: list, metadata: dict, out_path: str, margin, intro_max) -> Job:
+def start_montage(clips: list, metadata: dict, out_path: str, margin, intro_max,
+                  mode: str = "rapide") -> Job:
     if not clips:
         raise ValueError("Aucun clip à monter.")
     missing = [c for c in clips if not Path(c).is_file()]
@@ -112,15 +115,18 @@ def start_montage(clips: list, metadata: dict, out_path: str, margin, intro_max)
         out = out.with_suffix(".mp4")
     job = Job("montage")
     job.output_dir = str(out)
+    job.context.update({"mode": mode, "videos": len(clips), "model": model.name, "margin": str(margin),
+                        "intro_max": str(intro_max), "logo": bool(metadata.get("logo"))})
     meta = {k: str(metadata.get(k) or "").strip()
             for k in ("rallye", "date", "pilote", "copilote", "monteur", "logo")}
 
     def target():
-        from montage import build_auto_montage   # charge YOLO : a la demande
+        from .montage_engine import build_auto_montage   # YOLO charge seulement si besoin
         out.parent.mkdir(parents=True, exist_ok=True)
         build_auto_montage([{"path": c} for c in clips], meta, str(out), model_path=str(model),
                            margin=_num(margin, 2.0), intro_max=_num(intro_max, 7.0),
-                           on_event=job.emit, stop_event=job.stop_event)
+                           on_event=job.emit, stop_event=job.stop_event,
+                           mode="compact" if mode == "compact" else "rapide")
 
     job._run(target)
     return job
