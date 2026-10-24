@@ -27,11 +27,13 @@ class FakeModel:
         return [types.SimpleNamespace(boxes=boxes)]
 
 
-def make_video(path, seconds=10, car=(3, 6), audio=True, size="1280x720", fps=50, flash=None):
-    """`flash` : (debut, fin) d'une breve reapparition (voiture qui s'eloigne)."""
+def make_video(path, seconds=10, car=(3, 6), audio=True, size="1280x720", fps=50, flash=None,
+               volume=1.0, bframes=False):
+    """`flash` : (debut, fin) d'une breve reapparition (voiture qui s'eloigne) ;
+    `volume` : niveau du son ; `bframes` : encodage avec images B."""
     cmd = [FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"color=black:s={size}:r={fps}:d={seconds}"]
     if audio:
-        cmd += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds}"]
+        cmd += ["-f", "lavfi", "-i", f"sine=frequency=440:duration={seconds},volume={volume}"]
     # Petite mire animee dans un coin : chaque image est unique (copie verifiable
     # a l'octet), sans assez de lumiere pour declencher le faux YOLO.
     cmd += ["-f", "lavfi", "-i", f"testsrc2=s=96x54:r={fps}:d={seconds}"]
@@ -41,7 +43,7 @@ def make_video(path, seconds=10, car=(3, 6), audio=True, size="1280x720", fps=50
         vf += f",drawbox=x=300:y=200:w=400:h=250:color=white:t=fill:enable='between(t,{flash[0]},{flash[1]})'"
     vf += "[v]"
     cmd += ["-filter_complex", vf, "-map", "[v]"] + (["-map", "1:a"] if audio else []) + [
-            "-c:v", "libx264", "-preset", "ultrafast", "-g", "50"]
+            "-c:v", "libx264", "-preset", "ultrafast", "-g", "50"] + (["-preset", "medium", "-bf", "2"] if bframes else [])
     cmd += ["-c:a", "aac", "-shortest"] if audio else []
     subprocess.run(cmd + [str(path)], check=True)
     return path
@@ -182,7 +184,7 @@ def test_hardware_encoder_of_this_machine_really_encodes(monkeypatch, tmp_path, 
     monkeypatch.delenv("LINCEA_ENCODER")
     enc = me.pick_encoder(refresh=True)
     out = tmp_path / "seg.mp4"
-    assert me.encode_segment(video, 2.0, 4.0, me.probe(video), enc, out)
+    assert me.encode_part(video, 2.0, 4.0, me.probe(video), out, compact=True, enc=enc)
     assert 1.9 <= me.probe(out)["duration"] <= 2.2
 
 
@@ -327,7 +329,7 @@ def test_fast_montage_copies_the_camera_video(tmp_path, video, no_yolo):
     m = json.loads(next(me.MEASURES_DIR.glob("*.json")).read_text())
     assert m["parametres"]["mode"] == "rapide" and m["parametres"]["encodeur"] is None
     assert "ffmpeg_segments" not in m["etapes_s"] and m["compteurs"]["secondes_copiees"] > 0
-    assert any("copiée sans réencodage" in e.get("message", "") for e in events)
+    assert any("vidéo copiée" in e.get("message", "") for e in events)
 
 
 def test_fast_montage_adds_silence_to_a_mute_camera(tmp_path, no_yolo):
@@ -350,10 +352,14 @@ def test_mixed_cameras_fall_back_to_compact(tmp_path, video, no_yolo):
     assert any("formats différents" in e.get("message", "") for e in events)
 
 
-@pytest.mark.parametrize("broken", ["copy_segment", "intro_segment", "decodes_cleanly"])
+@pytest.mark.parametrize("broken", ["copy_part", "encode_part_camera", "decodes_cleanly"])
 def test_fast_failure_falls_back_to_compact(tmp_path, video, no_yolo, monkeypatch, broken):
     root = sorted_folder(tmp_path, video)
-    monkeypatch.setattr(me, broken, lambda *a, **k: False)
+    if broken == "encode_part_camera":   # seul l'encodage au format camera echoue
+        real = me.encode_part
+        monkeypatch.setattr(me, "encode_part", lambda *a, **k: k["compact"] and real(*a, **k))
+    else:
+        monkeypatch.setattr(me, broken, lambda *a, **k: False)
     out = tmp_path / "film.mp4"
     ok, events = run_montage(sorted((root / "12").glob("*.MP4")), out, mode="rapide")
     assert ok and me.probe(out)["width"] == 1920

@@ -61,12 +61,33 @@ def _checks():
         from lincea_desktop import montage_engine
         return montage_engine.pick_encoder()
 
+    def carte():
+        # Polices de l'interface (woff2) lues par Pillow : sinon la carte du film
+        # retomberait sur une police systeme, differente de l'apercu.
+        import tempfile
+        from pathlib import Path
+        from lincea_desktop import card
+        names = {card.font("sans", 40, 700).getname()[0], card.font("mono", 40, 700).getname()[0]}
+        assert names == {"Inter", "JetBrains Mono"}, f"polices de repli : {names}"
+        out = Path(tempfile.mkdtemp()) / "carte.png"
+        assert card.render({"rallye": "Test", "numero": "12"}, out, 1920, 1080), "carte non ecrite"
+        return sorted(names)
+
+    def remontees():
+        from lincea_desktop import discord_sink, site_api
+        # Adresse de webhook ecrite par la CI mais invalide (guillemets, adresse
+        # incomplete...) : echec, plutot qu'un build qui enverrait au site.
+        assert not discord_sink._BUILT_IN or discord_sink.enabled(), \
+            "adresse du webhook Discord invalide (secret LINCEA_DISCORD_WEBHOOK)"
+        return "salon Discord (bêta)" if discord_sink.enabled() else f"site {site_api.base_url()}"
+
     def pont():
         _load("lincea_desktop.api", "lincea_desktop.account", "lincea_desktop.reports",
               "lincea_desktop.verify", "lincea_desktop.media_server")
 
     return [("interface", interface), ("ffmpeg", ffmpeg), ("modeles", modeles), ("moteur", moteur),
-            ("yolo", yolo), ("ocr", ocr), ("fenetre", fenetre), ("montage", montage), ("pont", pont)]
+            ("yolo", yolo), ("ocr", ocr), ("fenetre", fenetre), ("montage", montage), ("carte", carte),
+            ("remontees", remontees), ("pont", pont)]
 
 
 def run(out_path: str) -> bool:

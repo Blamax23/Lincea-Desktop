@@ -635,7 +635,17 @@
 
   function isVerifier() { return !$("#page-verifier").hidden; }
 
+  // TEMPORAIRE : compteur et dossier des corrections (a retirer en prod).
+  async function refreshCorrections() {
+    if (!api.corrections_info) return;
+    const info = await api.corrections_info();
+    $("#v-corrections").hidden = !info.enabled;
+    $("#v-cause").hidden = !info.enabled;
+    $("#v-corrections-t").textContent = `Corrections (${info.count})`;
+  }
+
   function verifierEnter() {
+    refreshCorrections();
     if (V.root) { refreshVerifier(); return; }
     const last = String(S.output_dir || "").trim();
     $("#v-last").hidden = !last;
@@ -982,12 +992,14 @@
     const from = V.folder;
     const index = V.sel;
     releaseMedia();
-    const res = await api.verify_move(f.rel, target);
+    const cause = ($('input[name="v-cause"]:checked') || {}).value || "lecture";   // TEMPORAIRE
+    const res = await api.verify_move(f.rel, target, cause);
     if (res.error) { toast(res.error, true); selectFile(V.sel); return; }
     $("#v-target").blur();
     applyTree(res);
     const label = res.folder === "_SANS_RESULTAT" ? "Sans résultat" : res.folder;
     V.last = { rel: res.rel, from, name: f.name };
+    setTimeout(refreshCorrections, 900);   // TEMPORAIRE (copie faite en arriere-plan)
     await afterChange(from, index);
     toast(`${f.name} rangé dans ${label}.`, false, undoLast);
   }
@@ -1018,6 +1030,7 @@
     const i = V.files.findIndex((f) => f.rel === res.rel);
     if (i >= 0) selectFile(i);
     toast(`${last.name} remis à sa place.`);
+    refreshCorrections();   // TEMPORAIRE
   }
 
   async function deleteCurrent() {
@@ -1073,6 +1086,7 @@
   }
 
   function bindVerifier() {
+    $("#v-corrections").addEventListener("click", () => api.open_corrections());   // TEMPORAIRE
     $$("[data-open-output]").forEach((b) => b.addEventListener("click", () => openPath(S.output_dir)));
     const pick = async () => {
       const res = await api.verify_pick(V.root || S.output_dir || "");
@@ -1140,6 +1154,13 @@
         case "Enter": if (V.suggested) { ev.preventDefault(); moveCurrent(V.suggested); } break;
         case "c": case "C": if (V.suggested) { ev.preventDefault(); moveCurrent(V.suggested); } break;
         case "n": case "N": ev.preventDefault(); moveCurrent("_SANS_RESULTAT"); break;
+        // TEMPORAIRE : cause de l'erreur (lecture / détection), pour la récolte des corrections.
+        case "l": case "L": case "d": case "D":
+          if (!$("#v-cause").hidden) {
+            ev.preventDefault();
+            $(`input[name="v-cause"][value="${ev.key.toLowerCase() === "d" ? "detection" : "lecture"}"]`).checked = true;
+          }
+          break;
         case "Delete": case "Backspace": ev.preventDefault(); deleteCurrent(); break;
         default:
           // Taper un numéro n'importe où : il va dans le champ « bon numéro ».
@@ -1154,7 +1175,10 @@
   }
 
   // ── Monter ─────────────────────────────────────────────────────────────
-  const M = { folder: null, clips: [], all: [], running: false, output: "" };
+  // win : passage et duree de chaque clip (analyse) ; cuts : coupes reglees a la main.
+  const M = { folder: null, clips: [], all: [], running: false, output: "", win: {}, cuts: {}, winLoading: false };
+  const numOr = (v, d) => { const x = parseFloat(String(v ?? "").replace(",", ".")); return Number.isFinite(x) && x >= 0 ? x : d; };
+  const HOW = { tri: "passage repris du tri", "détecté": "passage détecté", "non détecté": "voiture non détectée : clip entier" };
 
   function canMontage() {
     const lic = boot.license;
@@ -1192,12 +1216,101 @@
     M.name = res.name;
     $("#m-out").value = res.output;
     $("#m-number").value = path;
-    // Pilote et copilote changent à chaque film.
+    // Numéro, pilote et copilote changent à chaque film.
+    $("#m-numero").value = (res.name || "").startsWith("_") ? "" : (res.name || "").slice(0, 8);
     $("#m-pilote").value = "";
     $("#m-copilote").value = "";
+    M.cuts = {};
     $("#m-done").hidden = true;
     $("#m-run").hidden = true;
     renderMontage();
+    if (S.montage.manual) loadCuts();
+  }
+
+  function fmtT(sec) {
+    sec = Math.max(0, sec || 0);
+    return `${Math.floor(sec / 60)}:${(sec % 60).toFixed(1).padStart(4, "0")}`;
+  }
+
+  // ── Coupes : automatiques (mêmes règles que montage_engine.auto_cut) ou à la main
+  function autoCut(w, first) {
+    const mb = numOr(S.montage.margin_before, 2), ma = numOr(S.montage.margin_after, 2), im = numOr(S.montage.intro_max, 7);
+    const d = w.duration || 0;
+    if (w.arrival == null) return { start: 0, end: d };
+    const end = Math.min(d, w.leave + ma);
+    if (first) return { start: Math.max(0, w.arrival - Math.min(w.arrival, im)), end };
+    return { start: Math.max(0, w.arrival - mb), end };
+  }
+
+  function cutOf(c, i) {
+    const w = M.win[c.path];
+    if (!w || w.error) return null;
+    return M.cuts[c.path] || autoCut(w, i === 0);
+  }
+
+  async function loadCuts() {
+    const need = M.clips.filter((c) => !M.win[c.path]).map((c) => c.path);
+    if (!need.length || M.winLoading) { renderMontage(); return; }
+    M.winLoading = true;
+    renderMontage();
+    const res = await api.montage_windows({ clips: need, margin_before: S.montage.margin_before,
+      margin_after: S.montage.margin_after, intro_max: S.montage.intro_max });
+    M.winLoading = false;
+    if (res.error) $("#m-err").textContent = res.error;
+    else for (const w of res.clips) M.win[w.path] = w;
+    renderMontage();
+  }
+
+  function timeline(c, i) {
+    const box = document.createElement("div");
+    box.className = "m-tl";
+    const w = M.win[c.path];
+    if (!w || w.error) {
+      box.classList.add("loading");
+      box.innerHTML = `<div class="m-tl-bar"></div><div class="m-tl-lab"><span class="how"></span></div>`;
+      box.querySelector(".how").textContent = w ? "Clip illisible" : "Analyse du passage…";
+      return box;
+    }
+    box.innerHTML = `<div class="m-tl-bar"><span class="m-tl-pass"></span><span class="m-tl-sel"></span>
+      <span class="m-tl-h" data-h="start" tabindex="0" role="slider" aria-label="Début de la coupe"></span>
+      <span class="m-tl-h" data-h="end" tabindex="0" role="slider" aria-label="Fin de la coupe"></span></div>
+      <div class="m-tl-lab"><span class="ts"></span><span class="how"></span><span class="te"></span>
+      <button type="button" data-act="reset-cut" title="Revenir à la coupe automatique">Auto</button></div>`;
+    paintTimeline(box, c, i);
+    return box;
+  }
+
+  function paintTimeline(box, c, i) {
+    const w = M.win[c.path], cut = cutOf(c, i), d = w.duration || 1;
+    const pct = (t) => `${Math.max(0, Math.min(100, (t / d) * 100))}%`;
+    const pass = box.querySelector(".m-tl-pass");
+    pass.hidden = w.arrival == null;
+    if (w.arrival != null) Object.assign(pass.style, { left: pct(w.arrival), width: pct(w.leave - w.arrival) });
+    Object.assign(box.querySelector(".m-tl-sel").style, { left: pct(cut.start), width: pct(cut.end - cut.start) });
+    const [hs, he] = box.querySelectorAll(".m-tl-h");
+    hs.style.left = pct(cut.start);
+    he.style.left = pct(cut.end);
+    hs.setAttribute("aria-valuetext", fmtT(cut.start));
+    he.setAttribute("aria-valuetext", fmtT(cut.end));
+    box.querySelector(".ts").textContent = `début ${fmtT(cut.start)}`;
+    box.querySelector(".te").textContent = `fin ${fmtT(cut.end)}`;
+    const how = box.querySelector(".how");
+    how.textContent = (HOW[w.how] || "") + (i === 0 && w.arrival != null ? " · carte jusqu'à l'arrivée" : "");
+    how.classList.toggle("warn", w.how === "non détecté");
+    box.querySelector("[data-act=reset-cut]").hidden = !M.cuts[c.path];
+  }
+
+  /** Déplace la poignée `which` (start | end) du clip i à l'instant t. */
+  function setCut(i, which, t) {
+    const c = M.clips[i], w = M.win[c.path];
+    const cut = { ...cutOf(c, i) }, d = w.duration || 0, gap = 0.5;
+    if (which === "start") cut.start = Math.max(0, Math.min(t, cut.end - gap));
+    else cut.end = Math.min(d, Math.max(t, cut.start + gap));
+    cut.start = Math.round(cut.start * 100) / 100;
+    cut.end = Math.round(cut.end * 100) / 100;
+    M.cuts[c.path] = cut;
+    const box = $(`#m-list .m-item[data-i="${i}"] .m-tl`);
+    if (box) paintTimeline(box, c, i);
   }
 
   function fmtDur(sec) {
@@ -1222,6 +1335,7 @@
           <button type="button" class="btn ghost danger-t" data-act="rm" title="Retirer du montage (le fichier n'est pas supprimé)"><svg class="ic"><use href="#i-x"/></svg></button>
         </span>`;
       li.querySelector("img").src = c.thumb;
+      if (S.montage.manual) li.append(timeline(c, i));
       li.querySelector(".m-meta b").textContent = c.name;
       li.querySelector(".m-meta span").textContent = i === 0 ? `${fmtDur(c.duration)} · ouvre le film` : fmtDur(c.duration);
       return li;
@@ -1241,8 +1355,9 @@
     $("#m-step-3").classList.toggle("done", !!out && n > 0);
     $("#m-chip-3").className = `chip ${out ? "" : "need"}`;
     $("#m-chip-3").textContent = out ? "" : "À choisir";
-    $("#m-go").disabled = M.running || !n || !out;
-    $("#m-go-t").textContent = n ? `Créer le montage de ${n} clip${n > 1 ? "s" : ""}` : "Créer le montage";
+    const waiting = S.montage.manual && M.winLoading;
+    $("#m-go").disabled = M.running || !n || !out || waiting;
+    $("#m-go-t").textContent = waiting ? "Analyse des passages…" : n ? `Créer le montage de ${n} clip${n > 1 ? "s" : ""}` : "Créer le montage";
   }
 
   function metaValue(k) { return $(`[data-meta="${k}"]`).value.trim(); }
@@ -1255,6 +1370,9 @@
     t.textContent = r || "Nom du rallye";
     t.classList.toggle("ph", !r);
     $("#m-card-date").textContent = metaValue("date");
+    const num = metaValue("numero");
+    $("#m-card-badge").hidden = !num;
+    $("#m-card-num").textContent = num;
     $("#m-card-pilote").textContent = metaValue("pilote") ? `Pilote : ${metaValue("pilote")}` : "";
     $("#m-card-copilote").textContent = metaValue("copilote") ? `Copilote : ${metaValue("copilote")}` : "";
     $("#m-card-monteur").textContent = metaValue("monteur") ? `Montage : ${metaValue("monteur")}` : "";
@@ -1266,7 +1384,14 @@
     $("#m-logo-n").classList.toggle("on", !!S.montage.logo);
     $("#m-logo-x").hidden = !S.montage.logo;
     $("#m-step-2").classList.toggle("done", !!r);
-    $("#m-sum-cut").textContent = `marge ${S.montage.margin} s · présentation ${S.montage.intro_max} s max`;
+    // Titre trop long : réduit comme dans card.py (60 % de la largeur au plus).
+    let size = 8.5;
+    t.style.fontSize = `${size}cqh`;
+    const maxW = $("#m-card").clientWidth * 0.6;
+    while (maxW > 0 && t.scrollWidth > maxW && size > 5) { size *= 0.94; t.style.fontSize = `${size}cqh`; }
+    $("#m-sum-cut").textContent = S.montage.manual
+      ? `coupes à la main · présentation ${S.montage.intro_max} s max`
+      : `avant ${S.montage.margin_before} s · après ${S.montage.margin_after} s · présentation ${S.montage.intro_max} s max`;
   }
 
   function moveClip(from, to) {
@@ -1291,8 +1416,18 @@
     }
     for (const el of $$("[data-mset]")) {
       el.value = S.montage[el.dataset.mset];
-      el.addEventListener("input", () => { S.montage[el.dataset.mset] = el.value; saveSoon(); renderCard(); });
+      el.addEventListener("input", () => {
+        S.montage[el.dataset.mset] = el.value;
+        saveSoon();
+        if (S.montage.manual) renderMontage(); else renderCard();   // coupes auto recalculées
+      });
     }
+    $("#m-manual").checked = !!S.montage.manual;
+    $("#m-manual").addEventListener("change", (ev) => {
+      S.montage.manual = ev.target.checked;
+      saveSoon();
+      if (S.montage.manual) loadCuts(); else renderMontage();
+    });
     if (S.montage.logo) api.montage_logo_preview(S.montage.logo).then((src) => { M.logoSrc = src; if (!src) S.montage.logo = ""; renderCard(); });
 
     $("#m-number").addEventListener("change", (ev) => { if (ev.target.value) loadMontageFolder(ev.target.value); });
@@ -1320,10 +1455,46 @@
     $("#v-mount").addEventListener("click", () => mountNumber(V.folder));
 
     const list = $("#m-list");
+    // Frises des coupes à la main : poignées glissées, clic sur la frise, flèches.
+    let drag = null;
+    const timeAt = (bar, x, i) => {
+      const r = bar.getBoundingClientRect();
+      return Math.max(0, Math.min(1, (x - r.left) / r.width)) * (M.win[M.clips[i].path].duration || 0);
+    };
+    list.addEventListener("pointerdown", (ev) => {
+      const bar = ev.target.closest(".m-tl-bar");
+      if (!bar || M.running || bar.closest(".m-tl.loading")) return;
+      const li = bar.closest(".m-item"), i = +li.dataset.i;
+      let h = ev.target.closest(".m-tl-h");
+      const t = timeAt(bar, ev.clientX, i);
+      if (!h) {   // clic sur la frise : la poignée la plus proche y va
+        const cut = cutOf(M.clips[i], i);
+        h = bar.querySelector(`[data-h="${Math.abs(t - cut.start) <= Math.abs(t - cut.end) ? "start" : "end"}"]`);
+        setCut(i, h.dataset.h, t);
+      }
+      ev.preventDefault();
+      li.draggable = false;   // pas de glisser-déposer du clip pendant le réglage
+      drag = { bar, i, which: h.dataset.h, li };
+      bar.setPointerCapture(ev.pointerId);
+      h.focus({ preventScroll: true });
+    });
+    list.addEventListener("pointermove", (ev) => { if (drag) setCut(drag.i, drag.which, timeAt(drag.bar, ev.clientX, drag.i)); });
+    const endDrag = () => { if (drag) { drag.li.draggable = !M.running; drag = null; } };
+    list.addEventListener("pointerup", endDrag);
+    list.addEventListener("pointercancel", endDrag);
+    list.addEventListener("keydown", (ev) => {
+      const h = ev.target.closest(".m-tl-h");
+      if (!h || M.running || (ev.key !== "ArrowLeft" && ev.key !== "ArrowRight")) return;
+      ev.preventDefault();
+      const i = +h.closest(".m-item").dataset.i, cut = cutOf(M.clips[i], i);
+      const step = (ev.shiftKey ? 1 : 0.1) * (ev.key === "ArrowLeft" ? -1 : 1);
+      setCut(i, h.dataset.h, cut[h.dataset.h] + step);
+    });
     list.addEventListener("click", (ev) => {
       const b = ev.target.closest("[data-act]");
       if (!b || M.running) return;
       const i = +b.closest(".m-item").dataset.i;
+      if (b.dataset.act === "reset-cut") { delete M.cuts[M.clips[i].path]; renderMontage(); return; }
       if (b.dataset.act === "up") moveClip(i, i - 1);
       else if (b.dataset.act === "down") moveClip(i, i + 1);
       else { M.clips.splice(i, 1); renderMontage(); }
@@ -1368,8 +1539,13 @@
     for (const el of $$("[data-meta]")) meta[el.dataset.meta] = el.value.trim();
     meta.logo = S.montage.logo || "";
     M.output = $("#m-out").value.trim();
+    const cuts = S.montage.manual ? M.clips.map((c, i) => {
+      const cut = cutOf(c, i), w = M.win[c.path];
+      return cut ? { start: cut.start, end: cut.end, arrival: w ? w.arrival : null } : null;
+    }) : null;
     const res = await api.start_montage({ clips: M.clips.map((c) => c.path), metadata: meta, output: M.output,
-      margin: S.montage.margin, intro_max: S.montage.intro_max, mode: S.montage.mode || "rapide" });
+      margin_before: S.montage.margin_before, margin_after: S.montage.margin_after,
+      intro_max: S.montage.intro_max, mode: S.montage.mode || "rapide", cuts });
     if (res.error) { $("#m-err").textContent = res.error; return; }
     M.running = true;
     running = true;
@@ -1615,6 +1791,7 @@
   function renderReports(st) {
     if (st) R = st;
     $("#r-ok").checked = R.consent;
+    $("#r-beta").hidden = $("#crash-beta").hidden = !R.beta_discord;   // TEMPORAIRE (bêta)
     $("#r-auto").checked = R.auto;
     $("#r-auto").disabled = !R.consent;
     $("#r-auto").closest("label").classList.toggle("off", !R.consent);

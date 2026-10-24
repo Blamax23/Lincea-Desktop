@@ -21,6 +21,7 @@ from app_common import detect_machine, PRESETS
 from log_setup import get_logger
 
 from . import account, montage_job, reports, sort_job
+from . import training_export   # TEMPORAIRE : recolte des corrections (a retirer en prod)
 from .edition import LICENSE_REQUIRED
 from .media_server import MediaServer
 from .verify import Verifier, VerifyError
@@ -52,6 +53,7 @@ class Api:
         self._machine = None
         self._machine_ready = threading.Event()
         self._verifier = None
+        self._corrections = {}   # TEMPORAIRE : chemin du fichier corrige -> copie de la correction
         self._media = None
         self._flush_now = threading.Event()
         reports.clear_captures()   # captures d'une session precedente, jamais envoyees
@@ -261,14 +263,34 @@ class Api:
             f["full_src"] = url(f["full"]) if f["full"] else None
         return {"files": files, "suggested": self._verifier.suggested_for_folder(rel)}
 
-    def verify_move(self, rel, target):
-        return self._verify_call(lambda v: v.move(rel, target))
+    def verify_move(self, rel, target, cause=None):
+        res = self._verify_call(lambda v: v.move(rel, target))
+        # TEMPORAIRE : copie de la correction pour re-entrainer le modele
+        # (cause : « lecture » ou « detection », choisie dans Verifier).
+        if "error" not in res and self._verifier is not None:
+            stem = training_export.record(self._verifier.root, rel, res["rel"], res["folder"],
+                                          cause or "lecture")
+            if stem:
+                self._corrections[res["rel"]] = stem
+        return res
 
     def verify_delete(self, rel):
         return self._verify_call(lambda v: v.delete(rel) or {"ok": True})
 
     def verify_restore(self, rel, folder_rel):
-        return self._verify_call(lambda v: v.restore(rel, folder_rel))
+        res = self._verify_call(lambda v: v.restore(rel, folder_rel))
+        if "error" not in res:   # TEMPORAIRE : « Annuler » retire aussi la copie
+            training_export.forget(self._corrections.pop(rel, None))
+        return res
+
+    # TEMPORAIRE : dossier des corrections (a transmettre pour l'entrainement)
+    def corrections_info(self):
+        return {"enabled": training_export.ENABLED, "count": training_export.count(),
+                "path": str(training_export.ROOT)}
+
+    def open_corrections(self):
+        training_export.ROOT.mkdir(parents=True, exist_ok=True)
+        return self.open_folder(str(training_export.ROOT))
 
     def verify_delete_folder(self, rel):
         return self._verify_call(lambda v: v.delete_folder(rel) or {"ok": True})
@@ -300,6 +322,19 @@ class Api:
 
     def montage_pick_folder(self, current=""):
         return self.pick_folder(current)
+
+    def montage_windows(self, payload):
+        """Coupe automatique et passage de chaque clip, pour les regler a la
+        main (detection si le clip ne vient pas d'un tri : quelques secondes)."""
+        p = payload or {}
+        try:
+            return {"clips": montage_job.plan_windows(p.get("clips") or [], p.get("margin_before"),
+                                                      p.get("margin_after"), p.get("intro_max"))}
+        except ValueError as exc:
+            return {"error": str(exc)}
+        except Exception as exc:
+            log.exception("Analyse des passages impossible")
+            return {"error": f"Analyse impossible : {exc}"}
 
     def montage_clips(self, folder):
         try:
@@ -346,9 +381,10 @@ class Api:
             return {"error": "Le montage est inclus dans la formule Studio."}
         p = payload or {}
         try:
-            self._job = montage_job.start_montage(p.get("clips") or [], p.get("metadata") or {},
-                                                  p.get("output") or "", p.get("margin"),
-                                                  p.get("intro_max"), p.get("mode") or "rapide")
+            self._job = montage_job.start_montage(
+                p.get("clips") or [], p.get("metadata") or {}, p.get("output") or "",
+                p.get("margin_before", p.get("margin")), p.get("margin_after", p.get("margin")),
+                p.get("intro_max"), p.get("mode") or "rapide", p.get("cuts"))
         except ValueError as exc:
             return {"error": str(exc)}
         return {"ok": True}

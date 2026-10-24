@@ -300,6 +300,8 @@
         </div>
         <div class="v-head">
           <span class="todo" id="v-todo" hidden></span>
+          <!-- TEMPORAIRE : dossier des corrections pour re-entrainer le modele (a retirer en prod) -->
+          <button type="button" class="btn sm soft" id="v-corrections" hidden title="Copies des fichiers corrigés (vidéo, crop, image complète), à transmettre pour améliorer la détection"><svg class="ic"><use href="#i-folder"/></svg><span id="v-corrections-t">Corrections</span></button>
           <button type="button" class="btn sm ghost" id="v-refresh" title="Relire le dossier"><svg class="ic"><use href="#i-refresh"/></svg>Actualiser</button>
           <button type="button" class="btn sm soft" id="v-pick"><svg class="ic"><use href="#i-folder"/></svg>Ouvrir un dossier…</button>
         </div>
@@ -381,6 +383,12 @@
                 </div>
                 <datalist id="v-numbers"></datalist>
               </form>
+              <!-- TEMPORAIRE : cause de l'erreur, pour la recolte des corrections (a retirer en prod) -->
+              <div class="v-cause" id="v-cause" hidden role="radiogroup" aria-label="Cause de l'erreur">
+                <span class="k">Si Lincea s'est trompé, c'est une erreur de</span>
+                <label class="chk"><input type="radio" name="v-cause" value="lecture" checked><span>lecture du numéro</span><kbd>L</kbd></label>
+                <label class="chk"><input type="radio" name="v-cause" value="detection"><span>détection de la voiture</span><kbd>D</kbd></label>
+              </div>
               <div class="v-act-row">
                 <button type="button" class="btn sm soft" id="v-nocar"><svg class="ic"><use href="#i-empty"/></svg>Aucune voiture<kbd>N</kbd></button>
                 <button type="button" class="btn sm ghost" id="v-play"><svg class="ic"><use href="#i-out"/></svg>Lecteur</button>
@@ -439,19 +447,25 @@
                 <img id="m-card-bg" alt="">
                 <div class="m-card-in">
                   <img id="m-card-logo" alt="" hidden>
-                  <b id="m-card-rallye">Nom du rallye</b>
-                  <span id="m-card-date"></span>
-                  <span class="m-card-crew" id="m-card-pilote"></span>
-                  <span class="m-card-crew" id="m-card-copilote"></span>
+                  <div class="m-card-badge" id="m-card-badge" hidden><small>N°</small><b id="m-card-num"></b></div>
+                  <div class="m-card-txt">
+                    <div class="m-card-head">
+                      <span class="m-card-date" id="m-card-date"></span>
+                      <b id="m-card-rallye">Nom du rallye</b>
+                    </div>
+                    <span class="m-card-crew" id="m-card-pilote"></span>
+                    <span class="m-card-crew" id="m-card-copilote"></span>
+                  </div>
                   <span class="m-card-by" id="m-card-monteur"></span>
                 </div>
               </div>
               <div class="grid2 m-fields" id="m-fields">
                 <div class="fld full"><label for="m-rallye">Rallye</label><input id="m-rallye" data-meta="rallye" placeholder="ex. Rallye du Mont-Blanc"></div>
                 <div class="fld"><label for="m-date">Date</label><input id="m-date" data-meta="date" placeholder="ex. 12 septembre 2026"></div>
-                <div class="fld"><label for="m-monteur">Monteur</label><input id="m-monteur" data-meta="monteur" placeholder="ton nom"></div>
+                <div class="fld"><label for="m-numero">Numéro <small>badge en haut à droite</small></label><input id="m-numero" data-meta="numero" class="mono" maxlength="8" placeholder="ex. 12"></div>
                 <div class="fld"><label for="m-pilote">Pilote</label><input id="m-pilote" data-meta="pilote"></div>
                 <div class="fld"><label for="m-copilote">Copilote</label><input id="m-copilote" data-meta="copilote"></div>
+                <div class="fld full"><label for="m-monteur">Monteur</label><input id="m-monteur" data-meta="monteur" placeholder="ton nom"></div>
                 <div class="fld full">
                   <span class="lbl-t">Logo <small>facultatif</small></span>
                   <div class="sl-row">
@@ -461,15 +475,18 @@
                   </div>
                 </div>
               </div>
-              <p class="hint">Rallye, date, monteur et logo sont gardés d'un numéro à l'autre ; pilote et copilote changent à chaque film.</p>
+              <p class="hint">Rallye, date, monteur et logo sont gardés d'un numéro à l'autre ; numéro, pilote et copilote changent à chaque film. La carte apparaît et disparaît en fondu, juste avant l'arrivée de la voiture.</p>
             </div>
           </section>
 
           <details class="frag" id="m-cut">
             <summary class="fbar"><span class="t"><svg class="ic chev"><use href="#i-chev"/></svg>Découpe</span><span class="chip" id="m-sum-cut"></span></summary>
-            <div class="fbody grid2">
-              <div class="fld"><label for="m-margin">Marge avant / après <small>s</small></label><input id="m-margin" data-mset="margin" inputmode="decimal"><span class="hint">gardée autour du passage de la voiture</span></div>
-              <div class="fld"><label for="m-intro">Présentation max <small>s</small></label><input id="m-intro" data-mset="intro_max" inputmode="decimal"><span class="hint">début du 1er clip, avant l'arrivée de la voiture</span></div>
+            <div class="fbody grid2 m-cutf">
+              <div class="fld"><label for="m-mb">Coupe avant <small>s</small></label><input id="m-mb" data-mset="margin_before" inputmode="decimal"><span class="hint">gardées avant l'arrivée de la voiture</span></div>
+              <div class="fld"><label for="m-ma">Coupe après <small>s</small></label><input id="m-ma" data-mset="margin_after" inputmode="decimal"><span class="hint">gardées après son départ</span></div>
+              <div class="fld"><label for="m-intro">Présentation max <small>s</small></label><input id="m-intro" data-mset="intro_max" inputmode="decimal"><span class="hint">début du 1er clip, sous la carte</span></div>
+              <label class="chk line full"><input type="checkbox" id="m-manual">
+                <span><b>Régler chaque coupe à la main</b><small>Une frise par clip dans la liste : fais glisser le début et la fin (← → au clavier pour ajuster finement).</small></span></label>
             </div>
           </details>
 
@@ -639,7 +656,7 @@
           <div class="fbar"><span class="t"><svg class="ic acc" aria-hidden="true"><use href="#i-lock"/></svg>Rapports d'erreur et confidentialité</span></div>
           <div class="fbody rows">
             <label class="chk line"><input type="checkbox" id="r-ok">
-              <span><b>J'accepte d'envoyer des rapports d'erreur à Lincea</b><small>Message d'erreur, version de l'app, système, identifiant de cet ordinateur, réglages techniques et fin du journal ; ton compte si tu es connecté ; les captures d'écran que tu ajoutes toi-même. Jamais les images ni les vidéos de tes rushes. Conservés 90 jours, uniquement pour corriger les erreurs. <a href="#" class="link" data-site="fr/legal/privacy">Politique de confidentialité</a></small></span></label>
+              <span><b>J'accepte d'envoyer des rapports d'erreur à Lincea</b><small>Message d'erreur, version de l'app, système, identifiant de cet ordinateur, réglages techniques et fin du journal ; ton compte si tu es connecté ; les captures d'écran que tu ajoutes toi-même. Jamais les images ni les vidéos de tes rushes. Conservés 90 jours, uniquement pour corriger les erreurs. <a href="#" class="link" data-site="fr/legal/privacy">Politique de confidentialité</a><span class="r-beta" id="r-beta" hidden> Version bêta : les rapports arrivent sur un salon Discord privé de l'équipe Lincea.</span></small></span></label>
             <label class="chk line"><input type="checkbox" id="r-auto">
               <span><b>Envoyer les erreurs sans me demander</b><small>Sinon, Lincea te montre chaque rapport avant de l'envoyer.</small></span></label>
             <p class="hint" id="r-queue"></p>
@@ -713,7 +730,7 @@
       </details>
       <div class="crash-opts" id="crash-opts">
         <label class="chk line" id="crash-ok-l"><input type="checkbox" id="crash-ok">
-          <span><b>J'accepte d'envoyer des rapports d'erreur à Lincea</b><small>Jamais les images ni les vidéos de tes rushes ; conservés 90 jours. <a href="#" class="link" data-site="fr/legal/privacy">Politique de confidentialité</a></small></span></label>
+          <span><b>J'accepte d'envoyer des rapports d'erreur à Lincea</b><small>Jamais les images ni les vidéos de tes rushes ; conservés 90 jours. <a href="#" class="link" data-site="fr/legal/privacy">Politique de confidentialité</a><span class="r-beta" id="crash-beta" hidden> Version bêta : reçus sur un salon Discord privé de l'équipe.</span></small></span></label>
         <label class="chk line"><input type="checkbox" id="crash-auto">
           <span><b>Les prochaines fois, envoyer sans me demander</b></span></label>
       </div>

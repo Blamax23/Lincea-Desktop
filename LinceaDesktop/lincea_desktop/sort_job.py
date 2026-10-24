@@ -49,7 +49,9 @@ DEFAULT_SETTINGS = {
     "tours_seen": {},
     # Page Monter : ce qui ne change pas d'un numero a l'autre.
     "montage": {"rallye": "", "date": "", "monteur": "", "logo": "", "logo_name": "",
-                "margin": "2", "intro_max": "7",
+                "margin_before": "2", "margin_after": "2", "intro_max": "7",
+                # Coupes reglees a la main, clip par clip (sinon : marges avant / apres).
+                "manual": False,
                 # « rapide » : video copiee (qualite d'origine, fichier lourd) ;
                 # « compact » : reencodee en 1080p 30 i/s (plus long, 3 a 5 x plus leger).
                 "mode": "rapide"},
@@ -66,6 +68,11 @@ def load_settings() -> dict:
                 if k not in s:
                     continue
                 s[k] = {**s[k], **v} if isinstance(s[k], dict) and isinstance(v, dict) else v
+        # Anciens reglages : une seule marge avant / apres -> les deux nouvelles.
+        old = (saved.get("montage") or {}) if isinstance(saved, dict) else {}
+        if "margin" in old and "margin_before" not in old:
+            s["montage"]["margin_before"] = s["montage"]["margin_after"] = str(old["margin"])
+        s["montage"].pop("margin", None)
     except FileNotFoundError:
         pass
     except Exception:

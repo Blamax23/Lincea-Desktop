@@ -125,6 +125,11 @@ def _save_state(state: dict) -> None:
         log.exception("Reglages des rapports non enregistres")
 
 
+def _discord_enabled() -> bool:
+    from . import discord_sink   # TEMPORAIRE (beta)
+    return discord_sink.enabled()
+
+
 def consent_given() -> bool:
     c = _load_state().get("consent") or {}
     return bool(c.get("given")) and c.get("version") == CONSENT_VERSION
@@ -168,6 +173,7 @@ def status() -> dict:
         "pending": [summary(i) for i in items if not i.get("approved")],
         "privacy_path": PRIVACY_PATH,
         "max_images": MAX_IMAGES,
+        "beta_discord": _discord_enabled(),   # TEMPORAIRE
     }
 
 
@@ -610,6 +616,9 @@ def deliver(payload: dict, lic=None, att=None, refresh=None, images=()) -> dict:
         size = len(_encode(report, None, images)[0])
     if size > MAX_BODY:
         return {"status": "rejected", "error": "trop_volumineux", "message": _too_big_message(size)}
+    from . import discord_sink   # TEMPORAIRE (beta) : salon Discord tant que le site n'est pas en ligne
+    if discord_sink.enabled():
+        return discord_sink.deliver(report, att, images)
     token = _token(lic)
     try:
         res = _post(report, token, att, images)
@@ -634,6 +643,10 @@ def deliver(payload: dict, lic=None, att=None, refresh=None, images=()) -> dict:
                 "message": f"Trop d'envois pour l'instant : nouvel essai dans {max(1, wait // 60)} min."}
     if res.status >= 500 or res.status in (401, 408):
         return {"status": "retry", "message": "Le site ne répond pas : le rapport partira plus tard."}
+    if res.status == 404 or not res.body:
+        # Pas l'API Lincea (domaine pas encore branche, page « parquee », proxy) :
+        # surtout ne pas jeter le rapport, il partira quand le site sera en ligne.
+        return {"status": "retry", "wait": 6 * 3600, "message": "Le site Lincea n'est pas encore en ligne : le rapport partira plus tard."}
     return {"status": "rejected", "error": res.error, "message": _refusal(res)}
 
 

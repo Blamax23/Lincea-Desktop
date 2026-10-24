@@ -98,8 +98,26 @@ def _num(v, default):
         return default
 
 
-def start_montage(clips: list, metadata: dict, out_path: str, margin, intro_max,
-                  mode: str = "rapide") -> Job:
+def _cut(c):
+    """Coupe reglee a la main pour un clip ({"start", "end", "arrival"}), ou None."""
+    if not isinstance(c, dict):
+        return None
+    try:
+        start, end = float(c["start"]), float(c["end"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not 0 <= start < end:
+        return None
+    cut = {"start": start, "end": end}
+    if isinstance(c.get("arrival"), (int, float)):
+        cut["arrival"] = float(c["arrival"])
+    return cut
+
+
+def start_montage(clips: list, metadata: dict, out_path: str, margin_before, margin_after,
+                  intro_max, mode: str = "rapide", cuts: list = None) -> Job:
+    """cuts : None (coupes automatiques) ou, pour chaque clip, sa coupe
+    reglee a la main ({"start", "end", "arrival"})."""
     if not clips:
         raise ValueError("Aucun clip à monter.")
     missing = [c for c in clips if not Path(c).is_file()]
@@ -115,18 +133,33 @@ def start_montage(clips: list, metadata: dict, out_path: str, margin, intro_max,
         out = out.with_suffix(".mp4")
     job = Job("montage")
     job.output_dir = str(out)
-    job.context.update({"mode": mode, "videos": len(clips), "model": model.name, "margin": str(margin),
-                        "intro_max": str(intro_max), "logo": bool(metadata.get("logo"))})
+    items = [{"path": c} for c in clips]
+    for item, cut in zip(items, cuts or []):
+        if _cut(cut):
+            item.update(_cut(cut))
+    job.context.update({"mode": mode, "videos": len(clips), "model": model.name,
+                        "margin_before": str(margin_before), "margin_after": str(margin_after),
+                        "intro_max": str(intro_max), "coupes_main": sum("start" in i for i in items),
+                        "logo": bool(metadata.get("logo"))})
     meta = {k: str(metadata.get(k) or "").strip()
-            for k in ("rallye", "date", "pilote", "copilote", "monteur", "logo")}
+            for k in ("rallye", "date", "pilote", "copilote", "monteur", "logo", "numero")}
 
     def target():
         from .montage_engine import build_auto_montage   # YOLO charge seulement si besoin
         out.parent.mkdir(parents=True, exist_ok=True)
-        build_auto_montage([{"path": c} for c in clips], meta, str(out), model_path=str(model),
-                           margin=_num(margin, 2.0), intro_max=_num(intro_max, 7.0),
-                           on_event=job.emit, stop_event=job.stop_event,
+        build_auto_montage(items, meta, str(out), model_path=str(model),
+                           margin_before=_num(margin_before, 2.0), margin_after=_num(margin_after, 2.0),
+                           intro_max=_num(intro_max, 7.0), on_event=job.emit, stop_event=job.stop_event,
                            mode="compact" if mode == "compact" else "rapide")
 
     job._run(target)
     return job
+
+
+def plan_windows(clips: list, margin_before, margin_after, intro_max) -> list:
+    """Coupe automatique de chaque clip (page Monter, coupes a la main)."""
+    model = resolve_model()
+    if model is None:
+        raise ValueError("Aucun modèle de détection installé.")
+    from .montage_engine import plan_windows as plan
+    return plan(clips, str(model), _num(margin_before, 2.0), _num(margin_after, 2.0), _num(intro_max, 7.0))

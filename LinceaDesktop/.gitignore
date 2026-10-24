@@ -8,3 +8,6 @@ dist/
 bin/
 autotest.json
 lincea_desktop/edition.py.bak
+
+# TEMPORAIRE (beta) : adresse du webhook Discord, ecrite par la CI
+lincea_desktop/_beta_secrets.py

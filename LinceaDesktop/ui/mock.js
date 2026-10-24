@@ -124,9 +124,15 @@
     verify_create: async (name) => { name = name.toUpperCase(); if (fs[name]) return { error: `Le dossier « ${name} » existe déjà.` }; fs[name] = []; return { name, ...tree() }; },
     verify_delete_folder: async (rel) => { delete fs[rel]; return { ok: true, ...tree() }; },
     verify_open_file: async () => true,
+    corrections_info: async () => ({ enabled: true, count: 3, path: "/Users/maxime/Lincea_corrections" }),
+    open_corrections: async () => true,
     montage_numbers: async () => Object.keys(fs).filter((k) => !k.startsWith("_") && !k.includes("/")).sort(nk).map((n) => ({ name: n, path: `/Users/maxime/Rallyes/Tri ES1/${n}`, count: fs[n].length })),
     montage_clips: async (path) => { const n = path.split("/").pop(); return { name: n, output: `/Users/maxime/Rallyes/Tri ES1/_MONTAGES/${n}.mp4`, clips: (fs[n] || []).map((name, i) => ({ name, path: `${path}/${name}`, duration: 14 + i * 7, thumb: scene(n) })) }; },
     montage_pick_folder: async () => null,
+    montage_windows: async (p) => { await wait(700); return { clips: p.clips.map((path, i) => {
+      const [folder, n] = path.split("/").slice(-2); const duration = 14 + Math.max(0, (fs[folder] || []).indexOf(n)) * 7;
+      return i === 1 ? { path, duration, arrival: null, leave: null, how: "non détecté" }
+        : { path, duration, arrival: 3.2 + i, leave: duration - 3.5, how: i === 2 ? "détecté" : "tri" }; }) }; },
     montage_pick_logo: async () => ({ path: "/x/logo.png", name: "logo-ecurie.png", preview: svg("LOGO", "#c43b2f") }),
     montage_logo_preview: async () => null,
     montage_pick_output: async (c) => c,
@@ -174,7 +180,8 @@
         multi_passage: false, passage_gap: "2.0", passage_min_frames: "2", video_margin: "5.0",
         review_after: false, review_model: "",
         tours_seen: q.has("tour") ? {} : { tri: true, verifier: true, "verifier-start": true, montage: true, aide: true },
-        montage: { rallye: "Rallye du Mont-Blanc", date: "12 septembre 2026", monteur: "Maxime", logo: "", logo_name: "", margin: "2", intro_max: "7" },
+        montage: { rallye: "Rallye du Mont-Blanc", date: "12 septembre 2026", monteur: "Maxime", logo: "", logo_name: "",
+          margin_before: "2", margin_after: "2", intro_max: "7", manual: q.has("manuel"), mode: "rapide" },
       },
       models: [{ file: "apex-2.pt", label: "Apex 2" }, { file: "apex-2-nano.pt", label: "Apex 2 Nano" }],
       ai_models: ["Gemini 2.5 Flash", "Gemini 2.5 Pro"],

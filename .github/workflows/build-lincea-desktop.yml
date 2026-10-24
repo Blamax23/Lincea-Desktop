@@ -138,6 +138,20 @@ jobs:
           Set-Content lincea_desktop\edition.py "LICENSE_REQUIRED = $required"
           Get-Content lincea_desktop\version.py, lincea_desktop\edition.py
 
+      - name: Salon Discord de la beta (TEMPORAIRE)
+        # Tant que le site n'est pas en ligne, les remontees de l'app partent sur un
+        # salon Discord prive. L'adresse du webhook vient du secret GitHub
+        # LINCEA_DISCORD_WEBHOOK (jamais dans le depot) ; sans secret : vers le site.
+        env:
+          WEBHOOK: ${{ secrets.LINCEA_DISCORD_WEBHOOK }}
+        run: |
+          if ($env:WEBHOOK) {
+            Set-Content lincea_desktop\_beta_secrets.py "WEBHOOK_URL = `"$env:WEBHOOK`""
+            "Remontees : salon Discord de la beta"
+          } else {
+            "Remontees : site Lincea (secret LINCEA_DISCORD_WEBHOOK absent)"
+          }
+
       - name: Analyse statique (pyflakes)
         run: python -m pyflakes lincea_desktop tests app.py
 

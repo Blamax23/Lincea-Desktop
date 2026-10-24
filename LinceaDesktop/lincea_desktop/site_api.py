@@ -94,6 +94,10 @@ def device_headers() -> dict:
     }
 
 
+def user_agent() -> str:
+    return f"Lincea-Desktop/{APP_VERSION} ({platform_label()}; +https://lincea.ai)"
+
+
 # ── HTTP ─────────────────────────────────────────────────────────────────────
 @dataclass
 class Response:
@@ -117,7 +121,9 @@ class Response:
 def request(method: str, path_or_url: str, *, token: str = "", body: bytes = None,
             content_type: str = "", headers: dict = None, timeout: float = TIMEOUT) -> Response:
     target = path_or_url if "://" in path_or_url else url(path_or_url)
-    h = {**device_headers(), "Accept": "application/json", **(headers or {})}
+    # User-Agent explicite : Cloudflare (devant Discord, et souvent devant les
+    # sites) refuse celui de Python par defaut (403, « error code: 1010 »).
+    h = {"User-Agent": user_agent(), **device_headers(), "Accept": "application/json", **(headers or {})}
     if token:
         h["Authorization"] = f"Bearer {token}"
     if content_type:

@@ -29,7 +29,8 @@ LINCEA_DEBUG=1 ../classifier/.venv/bin/python app.py   # + inspecteur web
 | `lincea_desktop/api.py` | méthodes appelées par l'interface (`window.pywebview.api.*`) |
 | `lincea_desktop/sort_job.py` | page Trier côté Python : réglages → paramètres du moteur, exécution, événements |
 | `lincea_desktop/verify.py` | page Vérifier : arbre du dossier trié, déplacer / confirmer / annuler / supprimer |
-| `lincea_desktop/montage_engine.py` | moteur du montage : passages repris du tri, détection allégée (4 i/s, 640 px), encodage matériel (VideoToolbox, NVENC, Quick Sync, AMF) avec retour à x264 |
+| `lincea_desktop/montage_engine.py` | moteur du montage : passages repris du tri, détection allégée, modes Rapide (vidéo copiée, bords réencodés) et Compact, fondus partout, volume égalisé par clip, assemblage sans accroc, coupes à la main |
+| `lincea_desktop/card.py` | carte de présentation (même mise en page que l'aperçu de la page Monter) |
 | `lincea_desktop/montage_job.py` | page Monter : clips d'un numéro, sortie `_MONTAGES/`, logo, lancement |
 | `lincea_desktop/account.py` | connexion au site Lincea : licence signée, postes (409), renouvellement de session |
 | `lincea_desktop/site_api.py` | appels au site : adresse de base, en-têtes `X-Lincea-*`, identifiant du poste |
@@ -55,7 +56,8 @@ par seconde pendant un traitement, et n'anime rien tant qu'il tourne.
       compteur « à vérifier » jusqu'à zéro ; ↑↓ dossiers, ←→ fichiers ; nom de
       dossier libre (ex. `09TRD`)
 - [x] Monter : clips réordonnables (glisser-déposer), carte de présentation avec
-      aperçu fidèle, logo, découpe, export dans `_MONTAGES/`
+      aperçu fidèle (numéro, logo, fondu), coupe avant / après ou coupes à la main
+      (frise par clip), modes Rapide et Compact, fondus, volume égalisé, export dans `_MONTAGES/`
 - [x] Aide : démarrage en 3 étapes, dossiers, raccourcis, questions fréquentes
 - [x] Signaler un problème : message, captures d'écran (coller ⌘V / Ctrl+V,
       glisser, choisir ; 3 au plus, 1920 px, JPEG ~80, 1,5 Mo), aperçu exact
