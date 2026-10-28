@@ -160,6 +160,14 @@ def test_discord_answers(discord, status, body, expected, kept):
         assert reports._items()[0]["next_try"] > 0
 
 
+def test_one_line_message_is_not_repeated():
+    msg = discord_sink.build_message({"kind": "feedback", "message": "Activer le son d'office", "consent": {}}, "R-1")
+    embed = msg["embeds"][0]
+    assert embed["title"] == "💬 Signalement · Activer le son d'office" and "description" not in embed
+    long = "x" * 300                       # trop long pour le titre : texte complet en description
+    assert discord_sink.build_message({"kind": "feedback", "message": long, "consent": {}}, "R-1")["embeds"][0]["description"] == long
+
+
 def test_long_texts_respect_discord_limits():
     msg = discord_sink.build_message({"kind": "feedback", "message": "x" * 9000, "context": {f"k{i}": "v" * 2000 for i in range(40)},
                                       "consent": {"version": "2026-10"}}, "R-ABCDEF")

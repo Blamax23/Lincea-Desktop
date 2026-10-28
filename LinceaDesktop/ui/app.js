@@ -901,12 +901,30 @@
       const v = document.createElement("video");
       v.src = f.src;
       v.controls = true;
-      v.muted = true;
-      v.autoplay = true;
       v.playsInline = true;
       v.preload = "auto";
+      // Son actif d'office (retour bêta), au volume choisi la dernière fois.
+      v.muted = !!S.video_muted;
+      v.volume = Math.min(1, Math.max(0, numOr(S.video_volume, 1)));
+      let forcedMute = false;
+      v.addEventListener("volumechange", () => {
+        if (forcedMute) { forcedMute = false; return; }   // coupure imposée : pas un choix
+        S.video_muted = v.muted;
+        S.video_volume = Math.round(v.volume * 100) / 100;
+        saveSoon();
+      });
       v.addEventListener("error", () => videoFallback(f));
       media.replaceChildren(v);
+      const p = v.play();
+      if (p && p.catch) p.catch((e) => {
+        if (e && e.name === "NotAllowedError" && !v.muted) {
+          // Le système refuse une lecture automatique avec le son : en muet plutôt que rien.
+          forcedMute = true;
+          v.muted = true;
+          v.play().catch(() => {});
+          toast("Son coupé par le système pour la lecture automatique : clique sur le haut-parleur de la vidéo pour l'activer.");
+        }
+      });
     }
 
     const crop = $("#v-crop");

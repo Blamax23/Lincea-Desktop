@@ -28,7 +28,7 @@ from .verify import Verifier, VerifyError
 
 log = get_logger("desktop")
 
-SITE_URL = "https://lincea.ai"
+SITE_URL = "https://lincea.app"
 FLUSH_EVERY = 600   # s : nouvel essai des remontees en attente
 
 

@@ -36,7 +36,7 @@
 #define MyAppName "Lincea"
 #define MyAppExeName "Lincea.exe"
 #define MyAppPublisher "Lincea"
-#define MyAppURL "https://lincea.ai"
+#define MyAppURL "https://lincea.app"
 
 [Setup]
 ; Nouveau logiciel : AppId distinct de RallyeClassifier (les deux peuvent cohabiter).

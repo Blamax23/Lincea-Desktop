@@ -102,3 +102,10 @@ def test_offline_login_message(monkeypatch, tmp_path):
     monkeypatch.delenv("RALLYE_LICENSE_MOCK", raising=False)
     with pytest.raises(account.LoginError, match="refusé la connexion|Connexion impossible|ne répond pas"):
         account.login("max@exemple.fr", "bon")
+
+
+def test_app_trusts_the_lincea_site_key():
+    """Importer account remplace la cle publique du moteur par celle du site Lincea."""
+    from cryptography.hazmat.primitives.serialization import load_der_public_key
+    assert licensing.LICENSE_PUBLIC_KEY_B64 == account.LICENSE_PUBLIC_KEY_B64
+    load_der_public_key(base64.b64decode(account.LICENSE_PUBLIC_KEY_B64))   # cle Ed25519 valide

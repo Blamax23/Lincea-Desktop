@@ -1,6 +1,6 @@
 """Echanges avec le site Lincea (contrat : docs/api-app.md du depot Lincea).
 
-- base_url() : https://lincea.ai, ou LINCEA_BASE_URL pour tester en local
+- base_url() : https://lincea.app, ou LINCEA_BASE_URL pour tester en local
   (http://localhost:3001) ;
 - device_headers() : en-tetes X-Lincea-* envoyes a chaque appel au site ;
 - request() : appel HTTP qui renvoie TOUJOURS une Response (meme 4xx/5xx),
@@ -22,7 +22,7 @@ from pathlib import Path
 
 from .version import APP_VERSION
 
-DEFAULT_BASE_URL = "https://lincea.ai"
+DEFAULT_BASE_URL = "https://lincea.app"
 CACHE_DIR = Path.home() / ".rallye_classifier"
 DEVICE_FILE = CACHE_DIR / "device_id"
 TIMEOUT = 15
@@ -95,7 +95,7 @@ def device_headers() -> dict:
 
 
 def user_agent() -> str:
-    return f"Lincea-Desktop/{APP_VERSION} ({platform_label()}; +https://lincea.ai)"
+    return f"Lincea-Desktop/{APP_VERSION} ({platform_label()}; +https://lincea.app)"
 
 
 # ── HTTP ─────────────────────────────────────────────────────────────────────

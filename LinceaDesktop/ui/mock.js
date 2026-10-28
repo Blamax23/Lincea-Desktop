@@ -188,7 +188,7 @@
       ai_default: "Gemini 2.5 Flash",
       has_ai_key: true,
       presets: ["Rapide", "Équilibré", "Précis"],
-      site_url: "https://lincea.ai",
+      site_url: "https://lincea.app",
       platform: "darwin",
     }),
     machine: async () => { await wait(300); return { gpu: "mps", preset: "Équilibré", why: "GPU Apple MPS détecté", ram_gb: 16, preset_values: { yolo_imgsz: "960", top_k_candidates: "30" } }; },

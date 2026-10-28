@@ -74,9 +74,14 @@ def build_message(report: dict, reference: str) -> dict:
     for k, v in list(ctx.items())[:18]:
         fields.append({"name": _clip(k, 256), "value": _clip(v if v not in ("", None) else "—", 1024),
                        "inline": True})
+    # Le titre porte la 1re ligne : la description ne la repete pas, sauf si
+    # elle est trop longue pour le titre (texte complet alors).
+    description = rest.strip()
+    if len(first) > 230:
+        description = message
     embed = {
         "title": _clip(f"{TITLES.get(kind, kind)} · {first}", 256),
-        "description": _clip(rest.strip() if kind != "feedback" else message, 4000) or None,
+        "description": _clip(description, 4000) or None,
         "color": COLORS.get(kind, 0x888888),
         "fields": fields[:25],
         "footer": {"text": f"Référence {reference} · accord {report.get('consent', {}).get('version', '?')}"},

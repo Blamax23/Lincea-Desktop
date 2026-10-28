@@ -45,6 +45,8 @@ DEFAULT_SETTINGS = {
     "multi_passage": False, "passage_gap": "2.0", "passage_min_frames": "2",
     "video_margin": "5.0",
     "review_after": False, "review_model": "",
+    # Lecteur de Verifier : son actif d'office, dernier volume choisi.
+    "video_muted": False, "video_volume": 1.0,
     # Visites guidees deja vues (une par page) : relancables avec « ? ».
     "tours_seen": {},
     # Page Monter : ce qui ne change pas d'un numero a l'autre.

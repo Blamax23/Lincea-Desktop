@@ -26,9 +26,14 @@ log = get_logger("desktop")
 # Projet Supabase du site Lincea : valeurs PUBLIQUES (URL du projet, cle
 # « publishable » destinee aux clients). Surchargeables pour le developpement
 # local (LINCEA_SUPABASE_URL=http://127.0.0.1:54421).
-# A REMPLACER par celles du projet Lincea en ligne (Supabase -> Project Settings -> API).
-SUPABASE_URL = licensing.DEFAULT_SUPABASE_URL
-SUPABASE_ANON_KEY = licensing.DEFAULT_SUPABASE_ANON_KEY
+SUPABASE_URL = "https://zjibgmwknqfmzjhraihk.supabase.co"
+SUPABASE_ANON_KEY = "sb_publishable_0IcpwSv_tqjTFgLMTaSo5A_K4i5iGdm"
+
+# Cle PUBLIQUE de signature des licences du site Lincea (Ed25519, SPKI DER en
+# base64). Elle est la jumelle de LICENSE_PRIVATE_KEY_B64 (secret Vercel) et
+# remplace, pour Lincea Desktop, celle du moteur classifier (ancien serveur).
+LICENSE_PUBLIC_KEY_B64 = "MCowBQYDK2VwAyEA1vfdMQ7yjXyHCgJz26KJM4zB2GHpykZeW94ym9LF1A8="
+licensing.LICENSE_PUBLIC_KEY_B64 = LICENSE_PUBLIC_KEY_B64
 
 SESSION_FILE = licensing.CACHE_DIR / "session.json"
 ACCOUNT_PATH = "fr/account"
@@ -115,9 +120,9 @@ def fetch_license(token: str, email: str = "") -> licensing.License:
         n = res.body.get("max_devices")
         limit = f"{n} poste{'s' if n != 1 else ''}" if isinstance(n, int) else "le nombre de postes"
         raise LoginError(f"Ton offre est limitée à {limit} et ils sont tous utilisés. "
-                         "Libère un poste dans « Mon espace » sur lincea.ai, puis reconnecte-toi.")
+                         "Libère un poste dans « Mon espace » sur lincea.app, puis reconnecte-toi.")
     if res.status == 403:
-        raise LoginError("Aucun abonnement actif sur ce compte. Abonne-toi sur lincea.ai.")
+        raise LoginError("Aucun abonnement actif sur ce compte. Abonne-toi sur lincea.app.")
     if res.status == 401:
         raise LoginError("Session refusée par le serveur. Reconnecte-toi.")
     if res.status != 200:

@@ -92,7 +92,7 @@ L'édition (avec ou sans connexion) et la version sont figées dans
 
 ## Site Lincea
 
-Adresse de base `https://lincea.ai`. Pour tester contre le site en local :
+Adresse de base `https://lincea.app`. Pour tester contre le site en local :
 
 ```bash
 LINCEA_BASE_URL=http://localhost:3001 LINCEA_SUPABASE_URL=http://127.0.0.1:54421 \
