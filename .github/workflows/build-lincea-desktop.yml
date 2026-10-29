@@ -251,7 +251,7 @@ jobs:
       - name: Installer les dependances
         run: |
           python -m pip install --upgrade pip wheel
-          python -m pip install -r requirements.txt -r ../classifier/dev-requirements.txt pyinstaller pyinstaller-hooks-contrib static-ffmpeg
+          python -m pip install -r requirements.txt -r ../classifier/dev-requirements.txt pyinstaller pyinstaller-hooks-contrib static-ffmpeg "setuptools<81"   # setuptools >= 81 retire pkg_resources.NullProvider : le hook PyInstaller plante au lancement
 
       - name: Telecharger ffmpeg et ffprobe statiques (a embarquer)
         # Binaires statiques arm64 : aucune dependance a Homebrew chez l'utilisateur.
