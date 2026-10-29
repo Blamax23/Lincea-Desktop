@@ -339,5 +339,5 @@ jobs:
             --jq '[.[] | select(.isPrerelease and (.tagName | startswith("desktop-build-")))]
                   | sort_by(.createdAt) | reverse | .[5:] | .[].tagName' \
           | while read -r old; do
-              gh release delete "$old" --yes --cleanup-tag
+              gh release delete "$old" --yes --cleanup-tag || gh release delete "$old" --yes   # tag deja supprime : 422
             done
