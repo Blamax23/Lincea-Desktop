@@ -56,6 +56,8 @@ def _checks():
         if sys.platform == "win32":
             # WinForms + WebView2 (pythonnet, DLL Microsoft.Web.WebView2.*)
             _load("webview.platforms.winforms")
+        elif sys.platform == "darwin":
+            _load("webview.platforms.cocoa")                   # WKWebView (pyobjc)
 
     def montage():
         from lincea_desktop import montage_engine

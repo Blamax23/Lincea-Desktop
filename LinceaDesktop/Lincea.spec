@@ -1,16 +1,21 @@
 # -*- mode: python ; coding: utf-8 -*-
-# Build PyInstaller de Lincea Desktop (Windows) : pyinstaller --noconfirm --clean Lincea.spec
+# Build PyInstaller de Lincea Desktop : pyinstaller --noconfirm --clean Lincea.spec
+# Windows : dist\Lincea\Lincea.exe ; macOS : dist/Lincea.app (CI : job build-macos).
 #
 # Meme contenu que le build de RallyeClassifier (classifier/build_windows_exe.bat :
 # modeles, ffmpeg, YOLO, PaddleOCR, torch...) avec en plus l'interface web
 # (ui/), pywebview (WinForms + WebView2) et l'icone Lincea. Partage par
 # build_windows.bat et la CI (.github/workflows/build-lincea-desktop.yml).
 #
-# Attend ffmpeg.exe et ffprobe.exe dans LinceaDesktop\bin (telecharges par le build).
+# Attend ffmpeg et ffprobe (.exe sous Windows) dans LinceaDesktop/bin (telecharges par le build).
+import re
+import sys
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_all, copy_metadata
 
+IS_WIN, IS_MAC = sys.platform == "win32", sys.platform == "darwin"
+EXT = ".exe" if IS_WIN else ""
 ROOT = Path(SPECPATH)
 ENGINE = ROOT.parent / "classifier" / "src"
 BIN = ROOT / "bin"
@@ -20,13 +25,12 @@ datas = [
     (str(ENGINE / "models"), "models"),             # -> app_common.MODELS_DIR
     (str(ENGINE / "assets"), "assets"),
 ]
-binaries = [(str(BIN / "ffmpeg.exe"), "bin"), (str(BIN / "ffprobe.exe"), "bin")]   # -> fftools
+binaries = [(str(BIN / f"ffmpeg{EXT}"), "bin"), (str(BIN / f"ffprobe{EXT}"), "bin")]   # -> fftools
 hiddenimports = [
     "PIL._tkinter_finder",
     # importes a la demande (dans des fonctions) : listes pour ne rien laisser au hasard
     "engine_router", "engine", "engine_tennis", "montage", "review_ai", "startlist_parser", "ai_models",
-    "clr",                                          # pythonnet (pywebview WinForms)
-]
+] + (["clr"] if IS_WIN else [])                     # pythonnet (pywebview WinForms)
 
 for pkg in ("webview", "customtkinter", "ultralytics", "paddleocr", "paddlex", "paddle",
             "torch", "torchvision"):
@@ -57,6 +61,26 @@ exe = EXE(
     exclude_binaries=True,
     name="Lincea",
     console=False,                                  # app fenetree (equivalent --windowed)
-    icon=str(ROOT / "assets" / "lincea.ico"),
+    icon=None if IS_MAC else str(ROOT / "assets" / "lincea.ico"),
 )
 coll = COLLECT(exe, a.binaries, a.datas, name="Lincea")
+
+if IS_MAC:
+    # Lincea.app, non signee (signature ad hoc faite par la CI) : les Mac Apple Silicon
+    # refusent un binaire sans aucune signature.
+    found = re.search(r'APP_VERSION = "([^"]+)"', (ROOT / "lincea_desktop" / "version.py").read_text(encoding="utf-8"))
+    short = found.group(1) if found and re.fullmatch(r"\d+\.\d+\.\d+", found.group(1)) else "0.0.0"
+    app = BUNDLE(
+        coll,
+        name="Lincea.app",
+        icon=str(ROOT / "assets" / "lincea.icns"),
+        bundle_identifier="app.lincea.desktop",
+        info_plist={
+            "CFBundleDisplayName": "Lincea",
+            "CFBundleShortVersionString": short,
+            "CFBundleVersion": short,
+            "NSHighResolutionCapable": True,
+            "LSMinimumSystemVersion": "12.0",
+            "NSHumanReadableCopyright": "Lincea",
+        },
+    )

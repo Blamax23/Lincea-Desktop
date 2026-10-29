@@ -1,4 +1,4 @@
-name: Build Lincea Desktop (Windows)
+name: Build Lincea Desktop (Windows + macOS)
 
 # Installateur Windows de Lincea Desktop (LinceaDesktop/, interface pywebview),
 # compile sur un vrai runner Windows et publie en GitHub Release. Meme
@@ -9,10 +9,15 @@ name: Build Lincea Desktop (Windows)
 #       git tag desktop-v1.0.0 && git push origin desktop-v1.0.0
 #   -> Release « Lincea 1.0.0 » avec les 2 editions (licensed + libre).
 #
-# - Build de test : lancement manuel (onglet Actions -> « Build Lincea Desktop
-#   (Windows) » -> Run workflow, ou :
-#       gh workflow run build-lincea-desktop.yml -f edition=free)
+# - Build de test : lancement manuel (onglet Actions -> « Build Lincea Desktop »
+#   -> Run workflow, ou :
+#       gh workflow run build-lincea-desktop.yml -f edition=free
+#       gh workflow run build-lincea-desktop.yml -f platform=macos)
 #   -> pre-release « desktop-build-<n> ». Seules les 5 dernieres sont gardees.
+#
+# macOS : un .dmg (Apple Silicon) par edition, NON SIGNE (signature ad hoc, pas de
+# notarisation) : au premier lancement, clic droit -> Ouvrir. Ce job ne bloque pas
+# la release s'il echoue (continue-on-error) tant qu'il est en rodage.
 #
 # Avant de publier : tests sous Windows (dont ceux propres a Windows :
 # fichiers verrouilles, chemins accentues, consoles), puis --autotest sur
@@ -35,6 +40,15 @@ on:
         options:
           - licensed
           - free
+      platform:
+        description: "Plateforme a compiler"
+        required: true
+        default: "windows"
+        type: choice
+        options:
+          - windows
+          - macos
+          - all
 
 permissions:
   contents: write
@@ -52,12 +66,15 @@ jobs:
       tag: ${{ steps.release.outputs.tag }}
       version: ${{ steps.release.outputs.version }}
       editions: ${{ steps.release.outputs.editions }}
+      windows: ${{ steps.release.outputs.windows }}
+      macos: ${{ steps.release.outputs.macos }}
     steps:
       - id: release
         env:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           EDITION: ${{ inputs.edition }}
+          PLATFORM: ${{ inputs.platform }}
           RUN_NUMBER: ${{ github.run_number }}
         run: |
           if [ "$REF_TYPE" = "tag" ]; then
@@ -78,15 +95,23 @@ jobs:
                 --notes "Build manuel depuis $REF_NAME @ ${GITHUB_SHA::7}. Pas une version officielle."
             fi
           fi
+          windows=true; macos=true          # tag officiel : les deux
+          if [ "$REF_TYPE" != "tag" ]; then
+            [ "$PLATFORM" = "macos" ] && windows=false
+            [ "$PLATFORM" = "windows" ] && macos=false
+          fi
           {
+            echo "windows=$windows"
+            echo "macos=$macos"
             echo "tag=$tag"
             echo "version=$version"
             echo "editions=$editions"
           } >> "$GITHUB_OUTPUT"
 
   build:
-    name: Build (${{ matrix.edition }})
+    name: Build Windows (${{ matrix.edition }})
     needs: prepare
+    if: ${{ needs.prepare.outputs.windows == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 120
     strategy:
@@ -192,9 +217,113 @@ jobs:
       - name: Publier dans la release
         run: gh release upload $env:TAG "dist\${{ steps.names.outputs.setup }}.exe" "dist\${{ steps.names.outputs.zip }}" --clobber
 
+  build-macos:
+    name: Build macOS (${{ matrix.edition }})
+    needs: prepare
+    if: ${{ needs.prepare.outputs.macos == 'true' }}
+    runs-on: macos-latest              # Apple Silicon (arm64)
+    timeout-minutes: 120
+    continue-on-error: true            # en rodage : n'empeche pas la release Windows
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: ${{ fromJSON(needs.prepare.outputs.editions) }}
+    defaults:
+      run:
+        working-directory: LinceaDesktop
+        shell: bash
+    env:
+      TAG: ${{ needs.prepare.outputs.tag }}
+      VERSION: ${{ needs.prepare.outputs.version }}
+      EDITION: ${{ matrix.edition }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          lfs: true
+
+      - name: Python 3.11
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Installer les dependances
+        run: |
+          python -m pip install --upgrade pip wheel
+          python -m pip install -r requirements.txt -r ../classifier/dev-requirements.txt pyinstaller pyinstaller-hooks-contrib static-ffmpeg
+
+      - name: Telecharger ffmpeg et ffprobe statiques (a embarquer)
+        # Binaires statiques arm64 : aucune dependance a Homebrew chez l'utilisateur.
+        run: |
+          mkdir -p bin
+          python -c "import static_ffmpeg.run as r; ff, fp = r.get_or_fetch_platform_executables_else_raise(); import shutil; shutil.copy(ff, 'bin/ffmpeg'); shutil.copy(fp, 'bin/ffprobe')"
+          chmod +x bin/ffmpeg bin/ffprobe
+          file bin/ffmpeg bin/ffprobe
+          bin/ffmpeg -hide_banner -version | head -1
+          bin/ffmpeg -hide_banner -encoders 2>/dev/null | grep -E "videotoolbox|libx264" || true
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+
+      - name: Figer la version et l'edition (lincea_desktop/)
+        run: |
+          printf 'APP_VERSION = "%s"\n' "$VERSION" > lincea_desktop/version.py
+          if [ "$EDITION" = "free" ]; then required=False; else required=True; fi
+          printf 'LICENSE_REQUIRED = %s\n' "$required" > lincea_desktop/edition.py
+          cat lincea_desktop/version.py lincea_desktop/edition.py
+
+      - name: Salon Discord de la beta (TEMPORAIRE)
+        env:
+          WEBHOOK: ${{ secrets.LINCEA_DISCORD_WEBHOOK }}
+        run: |
+          if [ -n "$WEBHOOK" ]; then
+            printf 'WEBHOOK_URL = "%s"\n' "$WEBHOOK" > lincea_desktop/_beta_secrets.py
+            echo "Remontees : salon Discord de la beta"
+          else
+            echo "Remontees : site Lincea (secret LINCEA_DISCORD_WEBHOOK absent)"
+          fi
+
+      - name: Analyse statique (pyflakes)
+        run: python -m pyflakes lincea_desktop tests app.py
+
+      - name: Tests sous macOS (pytest)
+        run: python -m pytest tests -v
+
+      - name: Build PyInstaller
+        run: pyinstaller --noconfirm --clean Lincea.spec
+
+      - name: Signature ad hoc (sans compte Apple)
+        # Les Mac Apple Silicon refusent un binaire sans aucune signature ; une
+        # signature ad hoc suffit pour lancer l'app (clic droit -> Ouvrir au 1er lancement).
+        run: |
+          codesign --force --deep --sign - dist/Lincea.app
+          codesign --verify --deep --strict --verbose=2 dist/Lincea.app
+
+      - name: Verifier l'app compilee (--autotest)
+        run: |
+          set +e
+          dist/Lincea.app/Contents/MacOS/Lincea --autotest "$PWD/autotest.json"
+          code=$?
+          cat autotest.json
+          if [ "$code" -ne 0 ]; then echo "::error::L'app compilee ne charge pas tout (voir ci-dessus)."; exit 1; fi
+
+      - name: Creer le .dmg
+        id: dmg
+        run: |
+          if [ "$EDITION" = "free" ]; then name="Lincea_libre-$VERSION-mac"; else name="Lincea-$VERSION-mac"; fi
+          mkdir -p dmg_stage
+          cp -R dist/Lincea.app dmg_stage/
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create -volname "Lincea" -srcfolder dmg_stage -ov -format UDZO "dist/$name.dmg"
+          ls -lh "dist/$name.dmg"
+          echo "file=dist/$name.dmg" >> "$GITHUB_OUTPUT"
+
+      - name: Publier dans la release
+        run: gh release upload "$TAG" "${{ steps.dmg.outputs.file }}" --clobber
+
   publish:
     name: Publier la release
-    needs: [prepare, build]
+    needs: [prepare, build, build-macos]
+    if: ${{ !cancelled() && !contains(needs.*.result, 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
