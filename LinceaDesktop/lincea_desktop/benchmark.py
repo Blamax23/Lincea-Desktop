@@ -15,6 +15,7 @@ commande `python bench.py comparer`), utilise tel quel sans le modifier.
 """
 import csv
 import html
+import json
 import re
 from datetime import datetime
 from pathlib import Path
@@ -22,6 +23,7 @@ from pathlib import Path
 import bench
 from log_setup import get_logger
 
+from .verify import DOUBT as DOUBT_DIR
 from .verify import Verifier, VerifyError
 
 log = get_logger("desktop")
@@ -29,6 +31,9 @@ log = get_logger("desktop")
 REPORTS_ROOT = Path.home() / "Lincea_benchmarks"
 BENCH_DIR = "_BANC"
 TRUTH_NAME = "verite.csv"
+CAUSES_NAME = "causes.json"         # cause (lecture / detection) de chaque correction faite dans Verifier
+CAUSES = ("lecture", "detection")
+NO_CAR = "aucune voiture"
 LIST_LIMIT = 60          # fichiers listes par rubrique dans le compte rendu (le CSV a tout)
 
 
@@ -50,6 +55,54 @@ def _guard(fn, *args):
 def _model_name(sessions) -> str:
     name = (sessions[-1].get("modele_yolo") if sessions else "") or ""
     return re.sub(r"(_openvino_model|\.pt|\.onnx|\.mlpackage)$", "", name)
+
+
+# ── Causes des corrections (cases « lecture / detection » de Verifier) ───────
+def _number_of(rel: str) -> str:
+    """Numero que portait le fichier d'apres son dossier dans la sortie de tri."""
+    parts = Path(rel).parts
+    if not parts:
+        return ""
+    if parts[0] == DOUBT_DIR:
+        return "illisible" if len(parts) > 1 and parts[1] == bench.ILLEGIBLE_FOLDER else (parts[1] if len(parts) > 2 else "")
+    if parts[0] == bench.NO_RESULT_FOLDER:
+        return NO_CAR
+    return parts[0] if len(parts) > 1 else ""
+
+
+def _load_causes(root) -> dict:
+    try:
+        data = json.loads((Path(root) / BENCH_DIR / CAUSES_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _save_causes(root, data: dict) -> None:
+    path = Path(root) / BENCH_DIR / CAUSES_NAME
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+def record_cause(root, old_rel: str, new_rel: str, new_folder: str, cause: str) -> None:
+    """Note la cause d'une correction (appelee quand un fichier change de dossier dans
+    Verifier). Une confirmation (meme numero) n'est pas une erreur : rien n'est note.
+    Voiture inexistante ou ratee = toujours une erreur de detection."""
+    old = _number_of(old_rel)
+    new = NO_CAR if new_folder == bench.NO_RESULT_FOLDER else new_folder
+    if not new or old.casefold() == new.casefold():
+        return
+    cause = "detection" if NO_CAR in (old, new) else (cause if cause in CAUSES else "lecture")
+    data = _load_causes(root)
+    data[Path(new_rel).name] = {"cause": cause, "de": old, "vers": new}
+    _save_causes(root, data)
+
+
+def forget_cause(root, rel: str) -> None:
+    """« Annuler » dans Verifier : la correction n'a plus de cause."""
+    data = _load_causes(root)
+    if data.pop(Path(rel).name, None) is not None:
+        _save_causes(root, data)
 
 
 # ── 1. Verite ────────────────────────────────────────────────────────────────
@@ -113,6 +166,70 @@ def _unique_labels(labels):
         seen[lab] = seen.get(lab, 0) + 1
         out.append(lab if seen[lab] == 1 else f"{lab} ({seen[lab]})")
     return out
+
+
+def _causes_by_media(ref_dir, run, common) -> dict:
+    """fichier de la verite -> cause (« lecture », « detection » ou « mixte »), d'apres les
+    corrections notees dans Verifier. Un clip deplace garde son nom (ou « nom_2 » si le
+    dossier cible en avait un)."""
+    causes = _load_causes(ref_dir)
+    if not causes:
+        return {}
+    out = {}
+    for rel in common:
+        entry = run["detail"][rel]["entry"]
+        names = [Path(p["clip"]).name for p in entry.get("passages") or [] if p.get("clip")] or [Path(rel).name]
+        found = set()
+        for name in dict.fromkeys(names):
+            pattern = bench._dedupe_variants(name)
+            found |= {c["cause"] for key, c in causes.items() if key == name or pattern.match(key)}
+        if found:
+            out[rel] = found.pop() if len(found) == 1 else "mixte"
+    return out
+
+
+def _guess_error_kind(detail) -> str:
+    """Cause probable d'une erreur de modele d'apres ce qu'il a produit (pas de zone trouvee =
+    detection ; zone illisible = lecture ; mauvais numero = ambigu : mauvaise lecture OU zone
+    d'une autre voiture)."""
+    states = set(detail["voitures"].values())
+    if "manque" in states:
+        return "detection"
+    if "illisible" in states:
+        return "lecture"
+    return "ambigu"
+
+
+def attribute_errors(ref_dir, runs, common, labels) -> dict:
+    """Detection ou lecture ? Cause des erreurs de la reference (notee par l'utilisateur dans
+    Verifier) et sort de ces fichiers chez chaque autre modele ; nouvelles erreurs de chaque
+    modele classees d'apres ce qu'il a produit."""
+    ref = runs[0]["detail"]
+    by_media = _causes_by_media(ref_dir, runs[0], common)
+    wrong = {rel for rel in common if ref[rel]["verdict"] in ("erreur", "oubli")}
+    groups = {c: sorted(r for r, v in by_media.items() if v == c) for c in (*CAUSES, "mixte")}
+    unknown = sorted(wrong - set(by_media))
+    result = {
+        "available": bool(by_media),
+        "reference": {"lecture": len(groups["lecture"]), "detection": len(groups["detection"]),
+                      "mixte": len(groups["mixte"]), "non_precisee": len(unknown)},
+        "candidates": [],
+    }
+    for j in range(1, len(runs)):
+        det = runs[j]["detail"]
+        sort_out = {}
+        for cause, rels in groups.items():
+            sort_out[cause] = {"total": len(rels),
+                               "justes": sum(1 for r in rels if det[r]["verdict"] == "juste"),
+                               "a_verifier": sum(1 for r in rels if det[r]["verdict"] == "a_verifier"),
+                               "faux": sum(1 for r in rels if det[r]["verdict"] in ("erreur", "oubli"))}
+        new = [r for r in sorted(common) if ref[r]["verdict"] in ("juste", "a_verifier")
+               and det[r]["verdict"] in ("erreur", "oubli")]
+        kinds = {"detection": 0, "lecture": 0, "ambigu": 0}
+        for r in new:
+            kinds[_guess_error_kind(det[r])] += 1
+        result["candidates"].append({"label": labels[j], "sort": sort_out, "new_total": len(new), "new": kinds})
+    return result
 
 
 def build_report(ref_dir, candidate_dirs) -> dict:
@@ -217,7 +334,8 @@ def build_report(ref_dir, candidate_dirs) -> dict:
         "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "reference": labels[0], "labels": labels, "folders": [str(d) for d in dirs],
         "files": len(common), "table": table, "stages": stages, "params": diff, "notes": notes,
-        "candidates": candidates, "_runs": runs, "_common": sorted(common),
+        "candidates": candidates, "causes": attribute_errors(ref_dir, runs, common, labels),
+        "_runs": runs, "_common": sorted(common),
     }
 
 
@@ -237,6 +355,26 @@ def summary_lines(report) -> list:
             t = f" ; temps de tri {c['time_pct']:+d} %" if c["time_pct"] else " ; même temps de tri"
         lines.append(f"{c['label']} par rapport à {ref} : {sil}, {ju}{t}. "
                      f"{c['better']} critère(s) en progrès, {c['worse']} en recul.")
+    lines += cause_lines(report)
+    return lines
+
+
+def cause_lines(report) -> list:
+    """Detection ou lecture : phrases de synthese."""
+    c = report["causes"]
+    if not c["available"]:
+        return ["Détection ou lecture : aucune cause notée dans Vérifier pour ce dossier (coche « lecture » ou "
+                "« détection » à chaque correction)."]
+    r = c["reference"]
+    lines = [f"Erreurs de {report['reference']} corrigées par toi : {r['lecture']} de lecture, {r['detection']} de "
+             f"détection" + (f", {r['mixte']} mixtes" if r["mixte"] else "") +
+             (f", {r['non_precisee']} sans cause notée" if r["non_precisee"] else "") + "."]
+    for cand in c["candidates"]:
+        s = cand["sort"]
+        lines.append(f"{cand['label']} : corrige {s['lecture']['justes']}/{s['lecture']['total']} erreurs de lecture "
+                     f"et {s['detection']['justes']}/{s['detection']['total']} de détection ; "
+                     f"{cand['new_total']} nouvelle(s) erreur(s) (détection {cand['new']['detection']}, "
+                     f"lecture {cand['new']['lecture']}, ambiguës {cand['new']['ambigu']}).")
     return lines
 
 
@@ -295,6 +433,33 @@ def render_html(report) -> str:
         for k, vals in report["params"].items():
             out.append(f"<tr><td class='mono'>{e(k)}</td>" + "".join(f"<td class='mono'>{e(v)}</td>" for v in vals) + "</tr>")
         out.append("</table>")
+
+    causes = report["causes"]
+    out.append("<h2>Détection ou lecture ?</h2>")
+    if not causes["available"]:
+        out.append("<p class='note'>Aucune cause notée dans Vérifier. À chaque correction, coche « lecture » "
+                   "(le numéro a été mal lu) ou « détection » (la voiture ou la plaque a été mal trouvée) : "
+                   "ce tableau montrera où chaque modèle se trompe.</p>")
+    else:
+        r = causes["reference"]
+        out.append(f"<p class='note'>Erreurs de <b>{e(report['reference'])}</b> corrigées à la main : "
+                   f"{r['lecture']} de lecture, {r['detection']} de détection, {r['mixte']} mixtes, "
+                   f"{r['non_precisee']} sans cause notée.</p>")
+        for cand in causes["candidates"]:
+            out.append(f"<table><tr><th>{e(cand['label'])}</th><th>Fichiers</th><th>Maintenant justes</th>"
+                       f"<th>À vérifier</th><th>Toujours faux</th></tr>")
+            for key, name in (("lecture", "Erreurs de lecture de la référence"),
+                              ("detection", "Erreurs de détection de la référence"), ("mixte", "Erreurs mixtes")):
+                s = cand["sort"][key]
+                if s["total"]:
+                    out.append(f"<tr><td>{name}</td><td class='n'>{s['total']}</td><td class='n better'>{s['justes']}</td>"
+                               f"<td class='n'>{s['a_verifier']}</td><td class='n worse'>{s['faux']}</td></tr>")
+            n = cand["new"]
+            out.append(f"<tr><td>Nouvelles erreurs (justes chez la référence) : détection probable / lecture probable / "
+                       f"ambiguës</td><td class='n'>{cand['new_total']}</td><td class='n' colspan='3'>"
+                       f"{n['detection']} / {n['lecture']} / {n['ambigu']}</td></tr></table>")
+        out.append("<p class='note'>« Ambiguë » : mauvais numéro, qui vient soit d'une mauvaise lecture, soit d'un "
+                   "recadrage sur la plaque d'une autre voiture. Seule ta case « lecture / détection » le dit.</p>")
 
     titles = (("degraded", "Fichiers dégradés"), ("improved", "Fichiers améliorés"), ("other", "Autres changements"))
     for c in report["candidates"]:

@@ -131,7 +131,9 @@
     bench_pick_run: async () => ({ path: "/Users/maxime/Rallyes/Tri ES1 apex-3", folder: "Tri ES1 apex-3", model: "apex-3", medias: 42, label: "apex-3" }),
     bench_report: async () => ({
       reference: "apex-2", labels: ["apex-2", "apex-3"], files: 42, page: "/Users/maxime/Lincea_benchmarks/x/compte-rendu.html", folder: "/Users/maxime/Lincea_benchmarks/x",
-      summary: ["apex-3 par rapport à apex-2 : moins d'erreurs silencieuses (3 → 1), plus de fichiers justes sans intervention (30 → 35) ; temps de tri +12 %. 6 critère(s) en progrès, 1 en recul."],
+      summary: ["apex-3 par rapport à apex-2 : moins d'erreurs silencieuses (3 → 1), plus de fichiers justes sans intervention (30 → 35) ; temps de tri +12 %. 6 critère(s) en progrès, 1 en recul.",
+        "Erreurs de apex-2 corrigées par toi : 6 de lecture, 3 de détection.",
+        "apex-3 : corrige 5/6 erreurs de lecture et 1/3 de détection ; 2 nouvelle(s) erreur(s) (détection 1, lecture 0, ambiguës 1)."],
       notes: [],
       table: [
         { label: "Fichiers évalués", cells: [{ text: "42", trend: "", pct: "" }, { text: "42", trend: "", pct: "" }] },

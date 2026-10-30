@@ -638,10 +638,11 @@
 
   // TEMPORAIRE : compteur et dossier des corrections (a retirer en prod).
   async function refreshCorrections() {
+    $("#v-cause").hidden = !boot.benchmark;      // banc d'essai : cause notée à chaque correction
     if (!api.corrections_info) return;
     const info = await api.corrections_info();
     $("#v-corrections").hidden = !info.enabled;
-    $("#v-cause").hidden = !info.enabled;
+    if (info.enabled) $("#v-cause").hidden = false;
     $("#v-corrections-t").textContent = `Corrections (${info.count})`;
   }
 

@@ -8,6 +8,9 @@ import pytest
 from lincea_desktop import api as api_module, benchmark
 
 
+BENCH_NAME = benchmark.BENCH_DIR
+
+
 def _passage(clip, number, reliable=True):
     return {"clip": clip, "number": number, "reliable": reliable}
 
@@ -136,6 +139,55 @@ def test_html_escapes_folder_and_model_names(runs, tmp_path):
     (evil / "_MESURES.json").write_text(json.dumps(data), encoding="utf-8")
     page = benchmark.render_html(benchmark.build_report(ref, [evil]))
     assert "<i>x" not in page and "&lt;i&gt;x" in page
+
+
+# ── Detection ou lecture ? ───────────────────────────────────────────────────
+def test_causes_are_noted_in_verifier_and_split_the_errors(runs):
+    ref, cand = runs
+    # V2 etait lu 12 par le modele et rangé en 21 par l'utilisateur : cause « detection » notee.
+    benchmark.record_cause(ref, "12/V2_p01.MP4", "21/V2_p01.MP4", "21", "detection")
+    benchmark.record_cause(ref, "12/V1_p01.MP4", "12/V1_p01.MP4", "12", "lecture")      # confirmation : rien
+    assert list(benchmark._load_causes(ref)) == ["V2_p01.MP4"]
+    rep = benchmark.build_report(ref, [cand])
+    causes = rep["causes"]
+    assert causes["available"] and causes["reference"] == {"lecture": 0, "detection": 1, "mixte": 0, "non_precisee": 0}
+    c = causes["candidates"][0]
+    assert c["sort"]["detection"] == {"total": 1, "justes": 1, "a_verifier": 0, "faux": 0}     # B corrige V2
+    assert c["new_total"] == 1 and c["new"] == {"detection": 0, "lecture": 0, "ambigu": 1}    # V3 : mauvais numero
+    assert any("1/1 de détection" in line for line in benchmark.summary_lines(rep))
+    assert "Détection ou lecture" in benchmark.render_html(rep)
+
+
+def test_no_car_and_missed_car_are_always_detection(runs):
+    ref, _ = runs
+    benchmark.record_cause(ref, "12/V3_p01.MP4", "_SANS_RESULTAT/V3.MP4", "_SANS_RESULTAT", "lecture")
+    assert benchmark._load_causes(ref)["V3.MP4"]["cause"] == "detection"
+
+
+def test_undo_forgets_the_cause_and_missing_causes_are_explained(runs):
+    ref, cand = runs
+    benchmark.record_cause(ref, "12/V2_p01.MP4", "21/V2_p01.MP4", "21", "lecture")
+    benchmark.forget_cause(ref, "21/V2_p01.MP4")
+    assert benchmark._load_causes(ref) == {}
+    rep = benchmark.build_report(ref, [cand])
+    assert rep["causes"]["available"] is False and "aucune cause notée" in benchmark.summary_lines(rep)[-1]
+
+
+def test_api_records_the_cause_only_in_the_free_edition(monkeypatch, tmp_path, runs):
+    ref, _ = runs
+    for required, expected in ((True, False), (False, True)):
+        (ref / BENCH_NAME).mkdir(exist_ok=True)
+        for f in (ref / BENCH_NAME).glob("causes.json"):
+            f.unlink()
+        api = _api(monkeypatch, tmp_path, required)
+        api.verify_open(str(ref))
+        src = next((ref / "12").glob("V1_p01.MP4"), None) or next((ref / "21").glob("*.MP4"))
+        rel = src.relative_to(ref).as_posix()
+        target = "21" if src.parent.name == "12" else "12"
+        res = api.verify_move(rel, target, "detection")
+        assert "error" not in res
+        assert (benchmark._load_causes(ref) != {}) is expected
+        api.verify_restore(res["rel"], rel.rsplit("/", 1)[0])
 
 
 # ── API : edition libre seulement ────────────────────────────────────────────

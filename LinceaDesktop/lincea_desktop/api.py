@@ -273,6 +273,9 @@ class Api:
                                           cause or "lecture")
             if stem:
                 self._corrections[res["rel"]] = stem
+        if "error" not in res and self._verifier is not None and not LICENSE_REQUIRED:
+            # Banc d'essai (edition libre) : la cause (lecture / detection) reste dans le dossier trie.
+            benchmark.record_cause(self._verifier.root, rel, res["rel"], res["folder"], cause or "lecture")
         return res
 
     def verify_delete(self, rel):
@@ -282,6 +285,8 @@ class Api:
         res = self._verify_call(lambda v: v.restore(rel, folder_rel))
         if "error" not in res:   # TEMPORAIRE : « Annuler » retire aussi la copie
             training_export.forget(self._corrections.pop(rel, None))
+            if not LICENSE_REQUIRED and self._verifier is not None:
+                benchmark.forget_cause(self._verifier.root, rel)
         return res
 
     # TEMPORAIRE : dossier des corrections (a transmettre pour l'entrainement)
