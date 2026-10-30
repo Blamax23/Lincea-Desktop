@@ -14,11 +14,12 @@ import threading
 import time
 from pathlib import Path
 
-from app_common import (MODELS_DIR, CACHE_DIR, PRESETS, KeepAwake, human_duration,
+from app_common import (MODELS_DIR, CACHE_DIR, PRESETS, human_duration,
                         load_timing_stats, save_timing_stats, _BASE_SEC, _OCR_FACTOR)
 from log_setup import get_logger
 
 from . import reports
+from .awake import Awake
 
 log = get_logger("desktop")
 
@@ -236,7 +237,7 @@ class Job:
         self.output_dir = None
         # Contexte technique joint a une remontee d'erreur (jamais de chemin).
         self.context = {"step": kind}
-        self._keep_awake = KeepAwake()
+        self._keep_awake = Awake(f"Lincea : {kind} en cours")   # veille et App Nap
 
     def emit(self, event: dict):
         if event.get("type") == "video_start" and event.get("video_name"):

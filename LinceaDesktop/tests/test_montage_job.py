@@ -52,7 +52,7 @@ def test_logo_preview_only_reads_the_imported_logo(tmp_path, monkeypatch):
 
 def test_api_starts_a_montage_with_ordered_clips(sorted_out, monkeypatch, tmp_path):
     monkeypatch.setattr("lincea_desktop.api.LICENSE_REQUIRED", False)
-    monkeypatch.setattr(sort_job, "KeepAwake", lambda: type("K", (), {"start": lambda s: None, "stop": lambda s: None})())
+    monkeypatch.setattr(sort_job, "Awake", lambda *_a: type("K", (), {"start": lambda s: None, "stop": lambda s: None})())
     seen = {}
 
     def fake_build(items, metadata, out_path, model_path, margin_before, margin_after, intro_max,
@@ -108,7 +108,7 @@ def test_old_single_margin_becomes_before_and_after(tmp_path, monkeypatch):
 
 
 def test_manual_cuts_are_passed_to_the_engine(tmp_path, monkeypatch):
-    monkeypatch.setattr(sort_job, "KeepAwake", lambda: type("K", (), {"start": lambda s: None, "stop": lambda s: None})())
+    monkeypatch.setattr(sort_job, "Awake", lambda *_a: type("K", (), {"start": lambda s: None, "stop": lambda s: None})())
     seen = {}
     from lincea_desktop import montage_engine
     monkeypatch.setattr(montage_engine, "build_auto_montage",

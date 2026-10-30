@@ -105,7 +105,7 @@ def test_api_runs_a_sort_and_streams_events(folders, monkeypatch):
     timings = {}
     monkeypatch.setattr(sort_job, "load_timing_stats", lambda: timings)
     monkeypatch.setattr(sort_job, "save_timing_stats", lambda s: timings.update(s))
-    monkeypatch.setattr(sort_job, "KeepAwake", lambda: type("K", (), {"start": lambda s: None, "stop": lambda s: None})())
+    monkeypatch.setattr(sort_job, "Awake", lambda *_a: type("K", (), {"start": lambda s: None, "stop": lambda s: None})())
 
     api = Api()
     assert api.start_sort(_settings(inp, out)) == {"ok": True}
@@ -129,7 +129,7 @@ def test_api_refuses_a_second_job_while_running(folders, monkeypatch):
     import threading
     release = threading.Event()
     monkeypatch.setattr(engine_router, "run_pipeline_for_model", lambda **kw: release.wait(5))
-    monkeypatch.setattr(sort_job, "KeepAwake", lambda: type("K", (), {"start": lambda s: None, "stop": lambda s: None})())
+    monkeypatch.setattr(sort_job, "Awake", lambda *_a: type("K", (), {"start": lambda s: None, "stop": lambda s: None})())
     api = Api()
     assert api.start_sort(_settings(inp, out)) == {"ok": True}
     assert "déjà en cours" in api.start_sort(_settings(inp, out))["error"]

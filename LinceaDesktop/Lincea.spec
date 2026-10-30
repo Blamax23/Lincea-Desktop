@@ -30,7 +30,7 @@ hiddenimports = [
     "PIL._tkinter_finder",
     # importes a la demande (dans des fonctions) : listes pour ne rien laisser au hasard
     "engine_router", "engine", "engine_tennis", "montage", "review_ai", "startlist_parser", "ai_models",
-] + (["clr"] if IS_WIN else [])                     # pythonnet (pywebview WinForms)
+] + (["clr"] if IS_WIN else []) + (["Foundation"] if IS_MAC else [])   # pythonnet (WinForms) ; pyobjc (awake.py)
 
 for pkg in ("webview", "customtkinter", "ultralytics", "paddleocr", "paddlex", "paddle",
             "torch", "torchvision"):
