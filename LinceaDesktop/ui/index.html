@@ -302,6 +302,8 @@
           <span class="todo" id="v-todo" hidden></span>
           <!-- TEMPORAIRE : dossier des corrections pour re-entrainer le modele (a retirer en prod) -->
           <button type="button" class="btn sm soft" id="v-corrections" hidden title="Copies des fichiers corrigés (vidéo, crop, image complète), à transmettre pour améliorer la détection"><svg class="ic"><use href="#i-folder"/></svg><span id="v-corrections-t">Corrections</span></button>
+          <!-- Edition libre seulement : banc d'essai pour juger un modele (benchmark.py) -->
+          <button type="button" class="btn sm soft" id="v-bench" hidden title="Comparer le tri de deux modèles sur les mêmes vidéos"><svg class="ic"><use href="#i-sort"/></svg>Banc d'essai</button>
           <button type="button" class="btn sm ghost" id="v-refresh" title="Relire le dossier"><svg class="ic"><use href="#i-refresh"/></svg>Actualiser</button>
           <button type="button" class="btn sm soft" id="v-pick"><svg class="ic"><use href="#i-folder"/></svg>Ouvrir un dossier…</button>
         </div>
@@ -739,6 +741,41 @@
     <div class="recap-foot">
       <button type="button" class="btn" id="crash-no">Ne pas envoyer</button>
       <button type="submit" class="btn primary" id="crash-yes">Envoyer le rapport</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="frag crash bench" id="bench" aria-labelledby="bench-h">
+  <form method="dialog">
+    <div class="fbody">
+      <h2 id="bench-h">Banc d'essai d'un modèle</h2>
+      <p class="muted">Pour savoir si un nouveau modèle est meilleur : même vidéos, deux tris, une comparaison avec ce que tu as corrigé.</p>
+      <ol class="bench-steps">
+        <li><b>Trie</b> tes vidéos avec le modèle de référence, dans un dossier de sortie vide (« Reprendre », « Déplacer » et la review IA décochés).</li>
+        <li><b>Corrige tout</b> dans Vérifier : plus rien dans « À vérifier ». Ce dossier corrigé est la vérité.</li>
+        <li><b>Trie les mêmes vidéos</b> avec le nouveau modèle, dans un autre dossier vide.</li>
+        <li>Ouvre le dossier corrigé ici, <b>définis la vérité</b>, ajoute le tri du nouveau modèle, puis <b>compare</b>.</li>
+      </ol>
+      <section class="bench-box">
+        <div class="bench-row"><span class="mono" id="bench-root"></span>
+          <button type="button" class="btn sm soft" id="bench-truth">Définir ce dossier comme vérité</button></div>
+        <p class="hint" id="bench-truth-res" role="status"></p>
+      </section>
+      <section class="bench-box">
+        <div class="bench-row"><b>Tris à comparer</b>
+          <button type="button" class="btn sm soft" id="bench-add"><svg class="ic"><use href="#i-plus"/></svg>Ajouter un tri…</button></div>
+        <ul class="bench-runs" id="bench-runs"></ul>
+      </section>
+      <p class="form-err" id="bench-err" role="alert"></p>
+      <div id="bench-result" hidden>
+        <ul class="bench-sum" id="bench-sum"></ul>
+        <div class="bench-tw"><table class="bench-t" id="bench-table"></table></div>
+      </div>
+    </div>
+    <div class="recap-foot">
+      <button type="button" class="btn" id="bench-close">Fermer</button>
+      <button type="button" class="btn" id="bench-open" hidden>Ouvrir le compte rendu</button>
+      <button type="button" class="btn primary" id="bench-go" disabled>Comparer</button>
     </div>
   </form>
 </dialog>

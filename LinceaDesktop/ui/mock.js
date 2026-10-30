@@ -126,6 +126,21 @@
     verify_open_file: async () => true,
     corrections_info: async () => ({ enabled: true, count: 3, path: "/Users/maxime/Lincea_corrections" }),
     open_corrections: async () => true,
+    bench_truth: async () => ({ path: "/Users/maxime/Rallyes/Tri ES1/_BANC/verite.csv", files: 42, cars: 45, none: 3, unknown: 0, todo: 2, alerts_count: 1,
+      alerts: [{ fichier: "ES1/C0042.MP4", alerte: "encore dans _A_VERIFIER (non vérifié)" }], warnings: [] }),
+    bench_pick_run: async () => ({ path: "/Users/maxime/Rallyes/Tri ES1 apex-3", folder: "Tri ES1 apex-3", model: "apex-3", medias: 42, label: "apex-3" }),
+    bench_report: async () => ({
+      reference: "apex-2", labels: ["apex-2", "apex-3"], files: 42, page: "/Users/maxime/Lincea_benchmarks/x/compte-rendu.html", folder: "/Users/maxime/Lincea_benchmarks/x",
+      summary: ["apex-3 par rapport à apex-2 : moins d'erreurs silencieuses (3 → 1), plus de fichiers justes sans intervention (30 → 35) ; temps de tri +12 %. 6 critère(s) en progrès, 1 en recul."],
+      notes: [],
+      table: [
+        { label: "Fichiers évalués", cells: [{ text: "42", trend: "", pct: "" }, { text: "42", trend: "", pct: "" }] },
+        { label: "Justes sans intervention", cells: [{ text: "30 (71,4 %)", trend: "", pct: "" }, { text: "35 (83,3 %)", trend: "better", pct: "" }] },
+        { label: "ERREURS SILENCIEUSES (fichiers)", cells: [{ text: "3", trend: "", pct: "" }, { text: "1", trend: "better", pct: "" }] },
+        { label: "Temps de tri (hors chargement)", cells: [{ text: "6 min 10 s", trend: "", pct: "" }, { text: "6 min 54 s", trend: "worse", pct: "+12 %" }] },
+      ],
+    }),
+    bench_open: async () => true,
     montage_numbers: async () => Object.keys(fs).filter((k) => !k.startsWith("_") && !k.includes("/")).sort(nk).map((n) => ({ name: n, path: `/Users/maxime/Rallyes/Tri ES1/${n}`, count: fs[n].length })),
     montage_clips: async (path) => { const n = path.split("/").pop(); return { name: n, output: `/Users/maxime/Rallyes/Tri ES1/_MONTAGES/${n}.mp4`, clips: (fs[n] || []).map((name, i) => ({ name, path: `${path}/${name}`, duration: 14 + i * 7, thumb: scene(n) })) }; },
     montage_pick_folder: async () => null,
@@ -167,7 +182,8 @@
 
     bootstrap: async () => ({
       reports: rep(),
-      license_required: true,
+      license_required: !q.has("free"),
+      benchmark: q.has("free"),
       license: q.has("login") ? { valid: false } : lic,
       demo_login: true,
       first_run: false,

@@ -650,3 +650,18 @@ dialog.crash h2 { font-size: var(--t3); }
 /* TEMPORAIRE (beta) : mention du salon Discord dans le texte d'accord */
 .r-beta { color: var(--warn); font-weight: 500; }
 .r-beta[hidden] { display: none; }
+
+/* Banc d'essai (edition libre) */
+dialog.bench { width: min(760px, calc(100% - 48px)); max-height: calc(100% - 48px); overflow: auto; }
+.bench-steps { margin: 0; padding-left: 20px; display: grid; gap: 4px; font-size: var(--t1); color: var(--muted, inherit); }
+.bench-box { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--line, #e2e2de); border-radius: 10px; }
+.bench-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.bench-row .mono { font-size: 12.5px; overflow-wrap: anywhere; }
+.bench-runs { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.bench-runs li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--t1); }
+.bench-sum { margin: 0 0 8px; padding-left: 18px; display: grid; gap: 4px; }
+.bench-tw { overflow: auto; max-height: 280px; border: 1px solid var(--line, #e2e2de); border-radius: 8px; }
+.bench-t { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+.bench-t th, .bench-t td { text-align: left; padding: 5px 9px; border-bottom: 1px solid var(--line, #e2e2de); white-space: nowrap; }
+.bench-t .better { color: #1a7f4b; font-weight: 600; }
+.bench-t .worse { color: var(--danger, #c4372e); font-weight: 600; }

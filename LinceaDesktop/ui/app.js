@@ -139,9 +139,10 @@
       if (document.body.dataset.view !== "app" || ev.altKey) return;
       if (!(boot.platform === "darwin" ? ev.metaKey : ev.ctrlKey)) return;
       const page = { 1: "tri", 2: "verifier", 3: "montage" }[ev.key];
-      if (page && !$("#recap").open && !$("#ask").open && !$("#crash").open) { ev.preventDefault(); go(page); }
+      if (page && !$("#recap").open && !$("#ask").open && !$("#crash").open && !$("#bench").open) { ev.preventDefault(); go(page); }
     });
     bindVerifier();
+    bindBench();
     bindMontage();
     bindTour();
     bindReports();
@@ -1103,6 +1104,83 @@
     });
   }
 
+
+  // ── Banc d'essai (édition libre) : juger un modèle sur le dossier corrigé ──
+  const B = { runs: [], report: null };
+
+  function benchRender() {
+    $("#bench-root").textContent = V.root || "Aucun dossier ouvert";
+    $("#bench-truth").disabled = !V.root;
+    $("#bench-runs").innerHTML = B.runs.map((r, i) =>
+      `<li><span><b>${esc(r.label)}</b> <span class="hint mono">${esc(r.path)} · ${r.medias} fichiers</span></span>` +
+      `<button type="button" class="btn sm ghost" data-rm="${i}" aria-label="Retirer">Retirer</button></li>`).join("");
+    $("#bench-go").disabled = !V.root || !B.runs.length;
+  }
+
+  function benchTruthText(r) {
+    const bits = [`Vérité écrite : ${r.files} fichiers, ${r.cars} voitures, ${r.none} sans voiture.`];
+    if (r.todo) bits.push(`⚠️ Il reste ${r.todo} fichier(s) dans « À vérifier » : termine la vérification pour un résultat juste.`);
+    if (r.unknown) bits.push(`⚠️ ${r.unknown} numéro(s) inconnus (« ? ») : ils ne seront pas comptés.`);
+    r.warnings.forEach((w) => bits.push(`⚠️ ${w}`));
+    r.alerts.forEach((a) => bits.push(`• ${a.fichier} : ${a.alerte}`));
+    if (r.alerts_count > r.alerts.length) bits.push(`… et ${r.alerts_count - r.alerts.length} autres alertes (voir _BANC/verite.csv).`);
+    return bits.join("\n");
+  }
+
+  function benchShow(rep) {
+    B.report = rep;
+    $("#bench-sum").innerHTML = rep.summary.map((s) => `<li>${esc(s)}</li>`).join("") +
+      rep.notes.map((n) => `<li>⚠️ ${esc(n)}</li>`).join("");
+    const head = `<tr><th>Critère</th>${rep.labels.map((l, i) => `<th>${esc(l)}${i ? "" : " (réf.)"}</th>`).join("")}</tr>`;
+    const rows = rep.table.map((r) => `<tr><td>${esc(r.label)}</td>` + r.cells.map((c) => {
+      const tag = c.trend === "better" ? "mieux" : c.trend === "worse" ? "moins bien" : "";
+      return `<td>${esc(c.text)}${tag ? ` <span class="${c.trend}">${tag}${c.pct ? " " + esc(c.pct) : ""}</span>` : ""}</td>`;
+    }).join("") + "</tr>").join("");
+    $("#bench-table").innerHTML = head + rows;
+    $("#bench-result").hidden = false;
+    $("#bench-open").hidden = false;
+  }
+
+  function bindBench() {
+    if (!boot || !boot.benchmark) return;
+    const d = $("#bench");
+    const err = (m) => { $("#bench-err").textContent = m || ""; };
+    $("#v-bench").hidden = false;
+    $("#v-bench").addEventListener("click", () => {
+      err(""); benchRender(); d.showModal();
+    });
+    $("#bench-close").addEventListener("click", () => d.close());
+    $("#bench-truth").addEventListener("click", async () => {
+      err("");
+      const r = await api.bench_truth();
+      if (r.error) { err(r.error); return; }
+      $("#bench-truth-res").textContent = benchTruthText(r);
+      $("#bench-truth-res").style.whiteSpace = "pre-line";
+    });
+    $("#bench-add").addEventListener("click", async () => {
+      err("");
+      const r = await api.bench_pick_run(V.root || S.output_dir || "");
+      if (!r) return;
+      if (r.error) { err(r.error); return; }
+      if (r.path === V.root) { err("C'est le dossier de référence : choisis le tri de l'autre modèle."); return; }
+      if (!B.runs.some((x) => x.path === r.path)) B.runs.push(r);
+      benchRender();
+    });
+    $("#bench-runs").addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-rm]");
+      if (b) { B.runs.splice(+b.dataset.rm, 1); benchRender(); }
+    });
+    $("#bench-go").addEventListener("click", async () => {
+      err("");
+      $("#bench-go").disabled = true;
+      const rep = await api.bench_report(B.runs.map((r) => r.path));
+      $("#bench-go").disabled = false;
+      if (rep.error) { err(rep.error); return; }
+      benchShow(rep);
+    });
+    $("#bench-open").addEventListener("click", () => B.report && api.bench_open(B.report.page));
+  }
+
   function bindVerifier() {
     $("#v-corrections").addEventListener("click", () => api.open_corrections());   // TEMPORAIRE
     $$("[data-open-output]").forEach((b) => b.addEventListener("click", () => openPath(S.output_dir)));
@@ -1143,7 +1221,7 @@
     });
 
     document.addEventListener("keydown", (ev) => {
-      if (!isVerifier() || $("#v-main").hidden || $("#ask").open || $("#recap").open || $("#crash").open) return;
+      if (!isVerifier() || $("#v-main").hidden || $("#ask").open || $("#recap").open || $("#crash").open || $("#bench").open) return;
       if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
       const el = ev.target instanceof Element ? ev.target : document.body;
       const inTarget = el === $("#v-target");

@@ -90,6 +90,15 @@ L'édition (avec ou sans connexion) et la version sont figées dans
 `lincea_desktop/edition.py` et `lincea_desktop/version.py` le temps du build ;
 `classifier/` n'est jamais modifié.
 
+## Banc d'essai (édition libre)
+
+Dans Vérifier, le bouton « Banc d'essai » n'existe que dans l'édition libre (`LICENSE_REQUIRED = False`) :
+il compare le tri de plusieurs modèles sur les mêmes vidéos (`lincea_desktop/benchmark.py`, calcul de
+`classifier/src/bench.py`). Procédure : trier avec le modèle de référence dans un dossier vide, tout corriger
+dans Vérifier (ce dossier est la vérité, `_BANC/verite.csv`), trier les mêmes vidéos avec le nouveau modèle
+dans un autre dossier vide, puis ajouter ce tri dans le banc d'essai. Le compte rendu (page HTML + `details.csv`)
+est écrit dans `~/Lincea_benchmarks/`.
+
 ## Site Lincea
 
 Adresse de base `https://lincea.app`. Pour tester contre le site en local :

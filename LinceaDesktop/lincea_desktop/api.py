@@ -20,7 +20,7 @@ import ai_models
 from app_common import detect_machine, PRESETS
 from log_setup import get_logger
 
-from . import account, montage_job, reports, sort_job
+from . import account, benchmark, montage_job, reports, sort_job
 from . import training_export   # TEMPORAIRE : recolte des corrections (a retirer en prod)
 from .edition import LICENSE_REQUIRED
 from .media_server import MediaServer
@@ -89,6 +89,7 @@ class Api:
     def bootstrap(self):
         return {
             "license_required": LICENSE_REQUIRED,
+            "benchmark": not LICENSE_REQUIRED,      # banc d'essai de Verifier : edition libre seulement
             "license": _license_info(self._license),
             "demo_login": LICENSE_REQUIRED and licensing._mode() == "mock",
             "settings": sort_job.load_settings(),
@@ -291,6 +292,47 @@ class Api:
     def open_corrections(self):
         training_export.ROOT.mkdir(parents=True, exist_ok=True)
         return self.open_folder(str(training_export.ROOT))
+
+    # ── Banc d'essai (edition libre seulement) ─────────────────────────────
+    def _bench_call(self, fn):
+        if LICENSE_REQUIRED:
+            return {"error": "Le banc d'essai est réservé à l'édition libre."}
+        if self._verifier is None:
+            return {"error": "Ouvre d'abord le dossier trié et corrigé."}
+        try:
+            return fn(self._verifier.root)
+        except benchmark.BenchError as exc:
+            return {"error": str(exc)}
+        except OSError as exc:
+            log.exception("Banc d'essai impossible")
+            return {"error": f"Opération impossible : {exc}"}
+
+    def bench_truth(self):
+        """Verite = le dossier ouvert (corrige) : ecrit _BANC/verite.csv et resume."""
+        return self._bench_call(benchmark.make_truth)
+
+    def bench_pick_run(self, current=""):
+        """Choisit un autre tri a comparer (dossier de sortie d'un tri)."""
+        path = self.pick_folder(current)
+        if not path:
+            return None
+        return self._bench_call(lambda _root: benchmark.describe_run(path))
+
+    def bench_report(self, candidates):
+        """Compare le dossier ouvert (reference) aux tris `candidates` et ecrit le compte rendu."""
+        def run(root):
+            report = benchmark.build_report(root, candidates)
+            return {**benchmark.public(report), **benchmark.save_report(report)}
+        return self._bench_call(run)
+
+    def bench_open(self, path):
+        """Ouvre un compte rendu ou son dossier (seulement dans ~/Lincea_benchmarks)."""
+        if LICENSE_REQUIRED:
+            return {"error": "Le banc d'essai est réservé à l'édition libre."}
+        target = Path(path).resolve()
+        if benchmark.REPORTS_ROOT.resolve() not in target.parents and target != benchmark.REPORTS_ROOT.resolve():
+            return {"error": "Chemin hors du dossier des comptes rendus."}
+        return self.open_folder(str(target))
 
     def verify_delete_folder(self, rel):
         return self._verify_call(lambda v: v.delete_folder(rel) or {"ok": True})
