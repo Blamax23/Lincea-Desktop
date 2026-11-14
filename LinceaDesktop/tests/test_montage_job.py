@@ -131,3 +131,66 @@ def test_manual_cuts_are_passed_to_the_engine(tmp_path, monkeypatch):
     assert seen["items"][1] == {"path": clips[1]}
     assert seen["items"][2] == {"path": clips[2]}            # fin avant le debut : coupe ignoree
     assert seen["meta"]["numero"] == "12"
+
+
+def test_car_tracking_needs_the_car_model(sorted_out, monkeypatch, tmp_path):
+    monkeypatch.setattr("lincea_desktop.api.LICENSE_REQUIRED", False)
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "apex-2.pt").write_bytes(b"")
+    monkeypatch.setattr(montage_job, "MODELS_DIR", models)
+    monkeypatch.setattr(montage_job, "CAR_MODEL_DIRS", [tmp_path / "pas-la"])
+    monkeypatch.delenv("LINCEA_CAR_MODEL", raising=False)
+    clip = next((sorted_out / "12").iterdir())
+    with pytest.raises(ValueError, match="modèle de détection des voitures"):
+        montage_job.start_montage([str(clip)], {}, str(tmp_path / "m.mp4"), 2, 2, 7, car_cut=True)
+    with pytest.raises(ValueError, match="modèle de détection des voitures"):
+        montage_job.plan_windows([str(clip)], 2, 2, 7, car_cut=True)
+
+
+def test_car_model_is_found_in_its_own_folder(tmp_path, monkeypatch):
+    monkeypatch.delenv("LINCEA_CAR_MODEL", raising=False)
+    car = tmp_path / "car"
+    car.mkdir()
+    monkeypatch.setattr(montage_job, "CAR_MODEL_DIRS", [car])
+    assert montage_job.resolve_car_model() is None
+    (car / "car.pt").write_bytes(b"")
+    assert montage_job.resolve_car_model() == car / "car.pt"
+    other = tmp_path / "autre.pt"
+    other.write_bytes(b"")
+    monkeypatch.setenv("LINCEA_CAR_MODEL", str(other))
+    assert montage_job.resolve_car_model() == other
+
+
+def test_api_passes_the_car_option_and_reports_the_model(sorted_out, monkeypatch, tmp_path):
+    monkeypatch.setattr("lincea_desktop.api.LICENSE_REQUIRED", False)
+    monkeypatch.setattr(sort_job, "Awake", lambda *_a: type("K", (), {"start": lambda s: None, "stop": lambda s: None})())
+    car = tmp_path / "car.pt"
+    car.write_bytes(b"")
+    monkeypatch.setenv("LINCEA_CAR_MODEL", str(car))
+    seen = {}
+
+    def fake_build(items, metadata, out_path, model_path, margin_before, margin_after, intro_max,
+                   on_event, stop_event, mode, car_model_path=None):
+        seen["car"] = car_model_path
+        on_event({"type": "auto_done", "output": out_path, "ok": True})
+        return True
+
+    from lincea_desktop import montage_engine
+    monkeypatch.setattr(montage_engine, "build_auto_montage", fake_build)
+    models = tmp_path / "models"
+    models.mkdir()
+    (models / "apex-2.pt").write_bytes(b"")
+    monkeypatch.setattr(montage_job, "MODELS_DIR", models)
+    from lincea_desktop.api import Api
+    api = Api()
+    clip = next((sorted_out / "12").iterdir())
+    assert api.montage_clips(str(sorted_out / "12"))["car_model"] is True
+    assert api.start_montage({"clips": [str(clip)], "output": str(tmp_path / "m.mp4"), "car_cut": True}) == {"ok": True}
+    events = []
+    for _ in range(200):
+        events += api.poll()["events"]
+        if events and events[-1]["type"] == "all_done":
+            break
+        time.sleep(0.02)
+    assert seen.get("car") == str(car)

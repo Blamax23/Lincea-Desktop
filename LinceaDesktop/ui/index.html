@@ -304,6 +304,7 @@
           <button type="button" class="btn sm soft" id="v-corrections" hidden title="Copies des fichiers corrigés (vidéo, crop, image complète), à transmettre pour améliorer la détection"><svg class="ic"><use href="#i-folder"/></svg><span id="v-corrections-t">Corrections</span></button>
           <!-- Edition libre seulement : banc d'essai pour juger un modele (benchmark.py) -->
           <button type="button" class="btn sm soft" id="v-bench" hidden title="Comparer le tri de deux modèles sur les mêmes vidéos"><svg class="ic"><use href="#i-sort"/></svg>Banc d'essai</button>
+          <button type="button" class="btn sm soft" id="v-cut" hidden title="Noter à la main quand la voiture entre et sort, pour juger la coupe du montage"><svg class="ic"><use href="#i-sort"/></svg>Noter les coupes</button>
           <button type="button" class="btn sm ghost" id="v-refresh" title="Relire le dossier"><svg class="ic"><use href="#i-refresh"/></svg>Actualiser</button>
           <button type="button" class="btn sm soft" id="v-pick"><svg class="ic"><use href="#i-folder"/></svg>Ouvrir un dossier…</button>
         </div>
@@ -448,8 +449,6 @@
               <div class="m-card" id="m-card" aria-label="Aperçu de la carte de présentation">
                 <img id="m-card-bg" alt="">
                 <div class="m-card-in">
-                  <img id="m-card-logo" alt="" hidden>
-                  <div class="m-card-badge" id="m-card-badge" hidden><small>N°</small><b id="m-card-num"></b></div>
                   <div class="m-card-txt">
                     <div class="m-card-head">
                       <span class="m-card-date" id="m-card-date"></span>
@@ -464,7 +463,6 @@
               <div class="grid2 m-fields" id="m-fields">
                 <div class="fld full"><label for="m-rallye">Rallye</label><input id="m-rallye" data-meta="rallye" placeholder="ex. Rallye du Mont-Blanc"></div>
                 <div class="fld"><label for="m-date">Date</label><input id="m-date" data-meta="date" placeholder="ex. 12 septembre 2026"></div>
-                <div class="fld"><label for="m-numero">Numéro <small>badge en haut à droite</small></label><input id="m-numero" data-meta="numero" class="mono" maxlength="8" placeholder="ex. 12"></div>
                 <div class="fld"><label for="m-pilote">Pilote</label><input id="m-pilote" data-meta="pilote"></div>
                 <div class="fld"><label for="m-copilote">Copilote</label><input id="m-copilote" data-meta="copilote"></div>
                 <div class="fld full"><label for="m-monteur">Monteur</label><input id="m-monteur" data-meta="monteur" placeholder="ton nom"></div>
@@ -477,7 +475,7 @@
                   </div>
                 </div>
               </div>
-              <p class="hint">Rallye, date, monteur et logo sont gardés d'un numéro à l'autre ; numéro, pilote et copilote changent à chaque film. La carte apparaît et disparaît en fondu, juste avant l'arrivée de la voiture.</p>
+              <p class="hint">Rallye, date, monteur et logo sont gardés d'un numéro à l'autre ; numéro, pilote et copilote changent à chaque film. La carte apparaît et disparaît en fondu, juste avant l'arrivée de la voiture. Le logo apparaît en bas à gauche une fois la présentation finie et y reste jusqu'à la fin du film.</p>
             </div>
           </section>
 
@@ -486,7 +484,9 @@
             <div class="fbody grid2 m-cutf">
               <div class="fld"><label for="m-mb">Coupe avant <small>s</small></label><input id="m-mb" data-mset="margin_before" inputmode="decimal"><span class="hint">gardées avant l'arrivée de la voiture</span></div>
               <div class="fld"><label for="m-ma">Coupe après <small>s</small></label><input id="m-ma" data-mset="margin_after" inputmode="decimal"><span class="hint">gardées après son départ</span></div>
-              <div class="fld"><label for="m-intro">Présentation max <small>s</small></label><input id="m-intro" data-mset="intro_max" inputmode="decimal"><span class="hint">début du 1er clip, sous la carte</span></div>
+              <div class="fld"><label for="m-intro">Présentation <small>s</small></label><input id="m-intro" data-mset="intro_max" inputmode="decimal"><span class="hint">durée de la carte, avant l'arrivée de la voiture</span></div>
+              <label class="chk line full"><input type="checkbox" id="m-car">
+                <span><b>Suivre la voiture</b><small id="m-car-s">Le clip s'ouvre dès que la voiture apparaît et se ferme quand elle a disparu, et non quand le numéro devient lisible. Un peu plus long à préparer.</small></span></label>
               <label class="chk line full"><input type="checkbox" id="m-manual">
                 <span><b>Régler chaque coupe à la main</b><small>Une frise par clip dans la liste : fais glisser le début et la fin (← → au clavier pour ajuster finement).</small></span></label>
             </div>
@@ -496,8 +496,8 @@
             <div class="fbar"><span class="t"><span class="step" id="m-step-3">3</span>Export</span><span class="chip" id="m-chip-3"></span></div>
             <div class="fbody">
               <div class="checks tiles m-mode" role="radiogroup" aria-label="Mode du montage">
-                <label class="chk tile"><input type="radio" name="m-mode" value="rapide"><span><b>Rapide, qualité d'origine</b><small>Quelques secondes : la vidéo est copiée telle quelle, à sa fluidité d'origine. Fichier aussi lourd que les rushes.</small></span></label>
-                <label class="chk tile"><input type="radio" name="m-mode" value="compact"><span><b>Compact</b><small>Réencodé en 1080p 30 i/s : 3 à 5 fois plus léger, plus long à créer. Idéal pour l'envoi.</small></span></label>
+                <label class="chk tile"><input type="radio" name="m-mode" value="rapide"><span><b>Rapide, qualité d'origine</b><small>Quelques secondes : la vidéo est copiée telle quelle, à sa fluidité d'origine. Fichier aussi lourd que les rushes. Avec un logo, chaque clip est réencodé dans son format d'origine : plus long.</small></span></label>
+                <label class="chk tile"><input type="radio" name="m-mode" value="compact"><span><b>Compact</b><small>Réencodé en 1080p 50 i/s, avec fondus enchaînés entre les passages : 3 à 5 fois plus léger, plus long à créer. Idéal pour l'envoi.</small></span></label>
               </div>
               <div class="fld">
                 <label for="m-out">Fichier du montage</label>
@@ -768,6 +768,7 @@
       </section>
       <p class="form-err" id="bench-err" role="alert"></p>
       <div id="bench-result" hidden>
+        <div id="bench-score"></div>
         <ul class="bench-sum" id="bench-sum"></ul>
         <div class="bench-tw"><table class="bench-t" id="bench-table"></table></div>
       </div>
@@ -776,6 +777,49 @@
       <button type="button" class="btn" id="bench-close">Fermer</button>
       <button type="button" class="btn" id="bench-open" hidden>Ouvrir le compte rendu</button>
       <button type="button" class="btn primary" id="bench-go" disabled>Comparer</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="frag crash bench cutnote" id="cut" aria-labelledby="cut-h">
+  <form method="dialog">
+    <div class="fbody">
+      <h2 id="cut-h">Noter les coupes du montage</h2>
+      <p class="muted">Pour chaque clip, place la vidéo à l'image où la <b>voiture apparaît</b> (même minuscule, au loin) puis où elle <b>a disparu</b>. Ces notes servent de référence pour comparer la coupe sur le numéro et la coupe qui suit la voiture. Deux marques facultatives, quand elles se produisent : l'instant où la <b>caméra se baisse</b> (vers l'écran) et celui où le <b>moteur n'est plus audible</b>.</p>
+      <p class="form-err" id="cut-err" role="alert"></p>
+      <div id="cut-start" hidden>
+        <button type="button" class="btn primary" id="cut-create">Choisir 40 clips à noter</button>
+        <p class="hint">Mélange de jour et de nuit, un clip par numéro autant que possible. Quelques secondes de préparation.</p>
+      </div>
+      <div id="cut-main" hidden>
+        <div class="cut-head"><b id="cut-name"></b><span class="hint" id="cut-prog"></span></div>
+        <video id="cut-v" controls muted playsinline preload="auto"></video>
+        <div class="cut-time"><span class="mono" id="cut-t">0,00 s</span>
+          <span class="hint">Flèches ← → : 0,1 s · Maj : 1 s · Espace : lecture</span></div>
+        <div class="cut-marks">
+          <button type="button" class="btn soft" id="cut-in">La voiture entre ici <kbd>I</kbd></button>
+          <button type="button" class="btn soft" id="cut-out">La voiture est sortie ici <kbd>O</kbd></button>
+          <button type="button" class="btn soft" id="cut-tilt">La caméra se baisse ici <kbd>C</kbd></button>
+          <button type="button" class="btn soft" id="cut-engine">Le moteur n'est plus audible ici <kbd>M</kbd></button>
+          <button type="button" class="btn ghost" id="cut-skip">Ignorer ce clip</button>
+        </div>
+        <p class="mono" id="cut-vals"></p>
+        <div class="cut-nav">
+          <button type="button" class="btn sm ghost" id="cut-prev">← Précédent</button>
+          <button type="button" class="btn sm ghost" id="cut-next">Suivant →</button>
+          <button type="button" class="btn sm ghost" id="cut-todo">Prochain non noté</button>
+        </div>
+        <ul class="cut-list" id="cut-list"></ul>
+      </div>
+      <div id="cut-result" hidden>
+        <ul class="bench-sum" id="cut-sum"></ul>
+        <div class="bench-tw"><table class="bench-t" id="cut-table"></table></div>
+      </div>
+    </div>
+    <div class="recap-foot">
+      <button type="button" class="btn" id="cut-close">Fermer</button>
+      <button type="button" class="btn" id="cut-open" hidden>Ouvrir le dossier des résultats</button>
+      <button type="button" class="btn primary" id="cut-go" disabled>Mesurer</button>
     </div>
   </form>
 </dialog>

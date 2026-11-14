@@ -25,6 +25,8 @@ datas = [
     (str(ENGINE / "models"), "models"),             # -> app_common.MODELS_DIR
     (str(ENGINE / "assets"), "assets"),
 ]
+if (ROOT / "assets" / "car" / "car.pt").is_file():  # suivi de la voiture (montage) : -> _internal/car
+    datas.append((str(ROOT / "assets" / "car"), "car"))
 binaries = [(str(BIN / f"ffmpeg{EXT}"), "bin"), (str(BIN / f"ffprobe{EXT}"), "bin")]   # -> fftools
 hiddenimports = [
     "PIL._tkinter_finder",

@@ -220,9 +220,10 @@ def sorted_folder(tmp_path, video, names=("C0001.MP4", "C0002.MP4")):
     return root
 
 
-def run_montage(clips, out, model="apex.pt", mode="compact", **kw):
+def run_montage(clips, out, model="apex.pt", mode="compact", metadata=None, **kw):
     events = []
-    ok = me.build_auto_montage([{"path": str(c)} for c in clips], {"rallye": "Mont-Blanc", "pilote": "A"},
+    kw.setdefault("intro_max", 3.0)      # presentation = duree exacte : 3 s = l'arrivee de la voiture dans les clips de test
+    ok = me.build_auto_montage([{"path": str(c)} for c in clips], metadata or {"rallye": "Mont-Blanc", "pilote": "A"},
                                str(out), model, on_event=events.append, mode=mode, **kw)
     return ok, events
 
@@ -232,8 +233,9 @@ def test_montage_from_a_sort_needs_no_detection(tmp_path, video, no_yolo):
     out = root / "_MONTAGES" / "12.mp4"
     ok, events = run_montage(sorted((root / "12").glob("*.MP4")), out)
     assert ok and events[-1]["type"] == "auto_step" and events[-2] == {"type": "auto_done", "output": str(out), "ok": True}
-    # clip 1 : intro de 3 s jusqu'a l'arrivee, puis jusqu'a 6 + 2 s ; clip 2 : 1 -> 8 s
-    assert 14.8 <= me.probe(out)["duration"] <= 15.3
+    # clip 1 : intro de 3 s jusqu'a l'arrivee, puis jusqu'a 6 + 2 s ; clip 2 : 1 -> 8 s ;
+    # moins 0,5 s : les deux clips se recouvrent le temps du fondu enchaine
+    assert 14.3 <= me.probe(out)["duration"] <= 14.8
     info = me.probe(out)
     assert (info["width"], info["height"]) == (1920, 1080) and info["audio"]
     m = json.loads(next(me.MEASURES_DIR.glob("*.json")).read_text())
@@ -248,8 +250,8 @@ def test_clip_outside_a_sort_is_detected(tmp_path, video, fake_yolo):
     clip = make_video(other / "VID.mp4", car=(4, 7), audio=False, size="1920x1080")
     ok, events = run_montage([clip], tmp_path / "film.mp4")
     assert ok
-    # intro : 4 s (arrivee) puis jusqu'a ~7 + 2 s
-    assert 8.6 <= me.probe(tmp_path / "film.mp4")["duration"] <= 9.4
+    # intro de 3 s avant l'arrivee (4 s) : debut a 1 s, puis jusqu'a ~7 + 2 s
+    assert 7.6 <= me.probe(tmp_path / "film.mp4")["duration"] <= 8.4
     assert me.probe(tmp_path / "film.mp4")["audio"]          # silence ajoute
     assert fake_yolo.calls <= 110                             # ancien moteur : 167
 
@@ -262,7 +264,7 @@ def test_hardware_failure_mid_montage_redoes_everything_in_x264(tmp_path, video,
                         lambda enc: ["-c:v", "h264_inexistant"] if enc == "h264_casse" else real(enc))
     out = tmp_path / "film.mp4"
     ok, events = run_montage(sorted((root / "12").glob("*.MP4")), out)
-    assert ok and 14.8 <= me.probe(out)["duration"] <= 15.3
+    assert ok and 14.3 <= me.probe(out)["duration"] <= 14.8
     assert any("encodage logiciel" in e.get("message", "") for e in events)
     m = json.loads(next(me.MEASURES_DIR.glob("*.json")).read_text())
     assert m["parametres"]["encodeur"] == "libx264"
@@ -317,7 +319,7 @@ def test_fast_montage_copies_the_camera_video(tmp_path, video, no_yolo):
     ok, events = run_montage(sorted((root / "12").glob("*.MP4")), out, mode="rapide")
     assert ok
     info = me.probe(out)
-    # format de la camera conserve (pas de 1080p 30)
+    # format de la camera conserve (pas de 1080p 50)
     assert (info["width"], info["height"], info["fps"], info["codec"]) == (1280, 720, "50/1", "h264")
     # clip 1 : carte encodee [0 ; 3[ puis copie [3 ; 8] ; clip 2 : copie depuis l'image cle 1 s -> 8 s
     assert 14.8 <= info["duration"] <= 15.3 and info["audio"]
@@ -348,7 +350,7 @@ def test_mixed_cameras_fall_back_to_compact(tmp_path, video, no_yolo):
     write_progress(root, {**rec(root, "C0001.MP4", "12", 3.0, 6.0), **rec(root, "C0002.MP4", "12", 3.0, 6.0)})
     out = tmp_path / "film.mp4"
     ok, events = run_montage([root / "12" / "C0001.MP4", root / "12" / "C0002.MP4"], out, mode="rapide")
-    assert ok and (me.probe(out)["width"], me.probe(out)["fps"]) == (1920, "30/1")
+    assert ok and (me.probe(out)["width"], me.probe(out)["fps"]) == (1920, "50/1")
     assert any("formats différents" in e.get("message", "") for e in events)
 
 
@@ -366,3 +368,122 @@ def test_fast_failure_falls_back_to_compact(tmp_path, video, no_yolo, monkeypatc
     assert any("passage en mode compact" in e.get("message", "") for e in events)
     m = json.loads(next(me.MEASURES_DIR.glob("*.json")).read_text())
     assert m["parametres"]["mode"] == "compact" and m["parametres"]["mode_demande"] == "rapide"
+
+
+# ── 2 bis. Suivi de la voiture ───────────────────────────────────────────────
+class FakeCarModel:
+    """YOLO « voiture » de test : la boite englobante des pixels clairs."""
+    def __init__(self, extra=None):
+        self.calls = 0
+        self.extra = extra or {}       # {(debut, fin): boite} : voiture parasite, non suivie
+
+    def __call__(self, frame, verbose=False, imgsz=None, conf=None, classes=None):
+        import numpy as np
+        self.calls += 1
+        assert classes == [2, 5, 7]     # voiture, bus, camion seulement
+        gray = frame.mean(axis=2)
+        gray[:60, :110] = 0              # la mire du coin n'est pas une voiture
+        ys, xs = np.where(gray > 128)
+        boxes = [[xs.min(), ys.min(), xs.max(), ys.max()]] if len(xs) > 200 else []
+        return [_Res(boxes)]
+
+
+class _Res:
+    def __init__(self, boxes):
+        import numpy as np
+        self.boxes = _Boxes(np.array(boxes, dtype=float).reshape(-1, 4))
+
+
+class _Boxes:
+    def __init__(self, xyxy):
+        self.xyxy = xyxy
+
+    def __len__(self):
+        return len(self.xyxy)
+
+
+def test_car_window_covers_the_whole_presence_of_the_car(video):
+    """Le numero n'est lu que de 4,0 a 5,0 s ; la voiture est a l'image de 3 a 6 s."""
+    info = me.probe(video)
+    first, last = me.car_extent(video, info, FakeCarModel(), 4.0, 5.0)
+    assert abs(first - 3.0) <= 0.3 and abs(last - 6.0) <= 0.3
+
+
+def test_car_window_is_never_narrower_than_the_plate_window(video):
+    info = me.probe(video)
+    # Le numero est « lu » de 2 a 8 s : la voiture, elle, n'est visible que de 3 a 6 s.
+    first, last = me.car_extent(video, info, FakeCarModel(), 2.0, 8.0)
+    assert first <= 2.0 and last >= 8.0
+
+
+def test_car_window_unchanged_when_no_car_is_found(tmp_path):
+    clip = make_video(tmp_path / "vide.MP4", car=(20, 21))     # jamais de voiture
+    assert me.car_extent(clip, me.probe(clip), FakeCarModel(), 4.0, 5.0) == (4.0, 5.0)
+
+
+def test_car_window_stops_at_a_gap_longer_than_the_tolerance(tmp_path):
+    """Une autre voiture 3 s apres (plus de CAR_GAP sans voiture) n'est pas suivie."""
+    clip = make_video(tmp_path / "deux.MP4", seconds=14, car=(3, 6), flash=(10, 12))
+    first, last = me.car_extent(clip, me.probe(clip), FakeCarModel(), 4.0, 5.0)
+    assert abs(last - 6.0) <= 0.3
+
+
+def test_car_window_stops_when_asked(video):
+    stop = threading.Event()
+    stop.set()
+    model = FakeCarModel()
+    assert me.car_extent(video, me.probe(video), model, 4.0, 5.0, stop) == (4.0, 5.0)
+
+
+def test_passage_widens_the_sort_window_and_says_so(tmp_path):
+    (tmp_path / "12").mkdir()
+    clip = make_video(tmp_path / "12" / "C0001.MP4")
+    write_progress(tmp_path, rec(tmp_path, "C0001.MP4", "12", 4.0, 5.0))
+    info = me.probe(clip)
+    arrival, leave, how = me.passage(clip, info, lambda: None, None, lambda: FakeCarModel())
+    assert how == "tri + voiture" and abs(arrival - 3.0) <= 0.3 and abs(leave - 6.0) <= 0.3
+    # Sans l'option : fenetre du tri, inchangee.
+    assert me.passage(clip, info, lambda: None) == (4.0, 5.0, "tri")
+
+
+def test_passage_falls_back_to_the_number_window_if_the_car_model_breaks(tmp_path):
+    (tmp_path / "12").mkdir()
+    clip = make_video(tmp_path / "12" / "C0001.MP4")
+    write_progress(tmp_path, rec(tmp_path, "C0001.MP4", "12", 4.0, 5.0))
+
+    def broken():
+        raise RuntimeError("modele illisible")
+    assert me.passage(clip, me.probe(clip), lambda: None, None, broken) == (4.0, 5.0, "tri")
+
+
+def test_montage_with_car_tracking_is_longer_and_records_it(tmp_path, monkeypatch):
+    """Montage complet : la voiture sort a 6 s, le numero n'est lu que jusqu'a 5 s : avec le suivi,
+    le clip (1er : il garde son debut sous la carte) finit a ~7 s au lieu de ~6 s (marge 1 s)."""
+    (tmp_path / "12").mkdir()
+    clip = make_video(tmp_path / "12" / "C0001.MP4")
+    write_progress(tmp_path, rec(tmp_path, "C0001.MP4", "12", 4.0, 5.0))
+    monkeypatch.setattr(me, "_lazy_yolo", lambda path: (lambda: FakeCarModel()))
+    events = []
+    out_wide = tmp_path / "large.mp4"
+    out_plain = tmp_path / "simple.mp4"
+    items = [{"path": str(clip)}]
+    assert me.build_auto_montage(items, {"rallye": "R"}, str(out_wide), "apex.pt", margin_before=1.0,
+                                 margin_after=1.0, on_event=events.append, mode="compact",
+                                 car_model_path="car.pt")
+    assert me.build_auto_montage(items, {"rallye": "R"}, str(out_plain), "apex.pt", margin_before=1.0,
+                                 margin_after=1.0, mode="compact")
+    assert any("élargi à la voiture" in (e.get("message") or "") for e in events)
+    assert me.probe(out_wide)["duration"] > me.probe(out_plain)["duration"] + 0.5
+    measures = list((tmp_path / "mesures").glob("*.json"))
+    assert any('"suivi_voiture": true' in m.read_text(encoding="utf-8") for m in measures)
+
+
+def test_presentation_lasts_exactly_the_set_length_before_the_arrival():
+    # arrivee a 10 s : le clip commence 4 s avant et la carte dure 4 s, pas moins
+    assert me.auto_cut(1, 10.0, 15.0, 30.0, 2.0, 2.0, 4.0) == (6.0, 17.0, 4.0)
+    # arrivee a 2 s : le clip part de 0 mais la carte dure quand meme 4 s (elle ne cache pas la voiture)
+    assert me.auto_cut(1, 2.0, 8.0, 30.0, 2.0, 2.0, 4.0) == (0.0, 10.0, 4.0)
+    # sans passage detecte : 4 s de carte sur le debut du clip
+    assert me.auto_cut(1, None, None, 30.0, 2.0, 2.0, 4.0) == (0.0, 30.0, 4.0)
+    # les clips suivants n'ont pas de carte
+    assert me.auto_cut(2, 10.0, 15.0, 30.0, 2.0, 2.0, 4.0) == (8.0, 17.0, 0.0)

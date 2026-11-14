@@ -143,6 +143,7 @@
     });
     bindVerifier();
     bindBench();
+    bindCut();
     bindMontage();
     bindTour();
     bindReports();
@@ -1132,12 +1133,19 @@
     B.report = rep;
     $("#bench-sum").innerHTML = rep.summary.map((s) => `<li>${esc(s)}</li>`).join("") +
       rep.notes.map((n) => `<li>⚠️ ${esc(n)}</li>`).join("");
+    const pc = (v) => (v.pct == null ? "—" : String(v.pct.toFixed(1)).replace(".", ",") + " %");
+    $("#bench-score").innerHTML = rep.scores.headline.map((r) =>
+      `<div class="bench-big"><b>${esc(r.label)}</b><span class="hint">${esc(r.hint)}</span>` +
+      r.values.map((v, i) => `<div><span class="hint">${esc(rep.labels[i])}${i ? "" : " (réf.)"}</span>` +
+        `<strong>${pc(v)}</strong> <span class="hint">${v.count}/${v.total}</span></div>`).join("") + "</div>").join("");
     const head = `<tr><th>Critère</th>${rep.labels.map((l, i) => `<th>${esc(l)}${i ? "" : " (réf.)"}</th>`).join("")}</tr>`;
     const rows = rep.table.map((r) => `<tr><td>${esc(r.label)}</td>` + r.cells.map((c) => {
       const tag = c.trend === "better" ? "mieux" : c.trend === "worse" ? "moins bien" : "";
       return `<td>${esc(c.text)}${tag ? ` <span class="${c.trend}">${tag}${c.pct ? " " + esc(c.pct) : ""}</span>` : ""}</td>`;
     }).join("") + "</tr>").join("");
-    $("#bench-table").innerHTML = head + rows;
+    const prow = rep.scores.detail.map((r) => `<tr><td>${esc(r.label)}</td>` +
+      r.values.map((v) => `<td>${pc(v)} <span class="hint">(${v.count}/${v.total})</span></td>`).join("") + "</tr>").join("");
+    $("#bench-table").innerHTML = head.replace("Critère", "Pourcentages") + prow + head + rows;
     $("#bench-result").hidden = false;
     $("#bench-open").hidden = false;
   }
@@ -1180,6 +1188,139 @@
       benchShow(rep);
     });
     $("#bench-open").addEventListener("click", () => B.report && api.bench_open(B.report.page));
+  }
+
+
+  // ── Noter les coupes (édition libre) : référence faite à la main pour juger la coupe du montage ──
+  const CN = { clips: [], sel: 0, running: false };
+  const fmtS = (v) => (v == null ? "—" : v.toFixed(2).replace(".", ",") + " s");
+
+  function cutRender() {
+    const c = CN.clips[CN.sel];
+    $("#cut-main").hidden = !CN.clips.length;
+    $("#cut-start").hidden = !!CN.clips.length;
+    if (!c) return;
+    const done = (x) => x.skip || (x.arrival != null && x.leave != null);
+    $("#cut-name").textContent = `${c.rel}${c.night ? " · nuit" : ""}`;
+    $("#cut-prog").textContent = `${CN.sel + 1} / ${CN.clips.length} · ${CN.clips.filter(done).length} notés`;
+    $("#cut-vals").textContent = c.skip ? "Clip ignoré." : `Entrée : ${fmtS(c.arrival)}   ·   Sortie : ${fmtS(c.leave)}   ·   Caméra baissée : ${fmtS(c.tilt)}   ·   Moteur éteint : ${fmtS(c.engine)}`;
+    $("#cut-list").innerHTML = CN.clips.map((x, i) =>
+      `<li><button type="button" data-i="${i}" class="${i === CN.sel ? "sel " : ""}${x.skip ? "skip " : done(x) ? "done" : ""}">${esc(x.rel)}</button></li>`).join("");
+    $("#cut-go").disabled = !CN.clips.some((x) => !x.skip && x.arrival != null && x.leave != null);
+  }
+
+  function cutSelect(i) {
+    if (i < 0 || i >= CN.clips.length) return;
+    CN.sel = i;
+    const v = $("#cut-v");
+    v.src = CN.clips[i].url;
+    const c = CN.clips[i];
+    v.addEventListener("loadedmetadata", () => { v.currentTime = c.arrival != null ? c.arrival : 0; }, { once: true });
+    cutRender();
+  }
+
+  async function cutMark(fields) {
+    const c = CN.clips[CN.sel];
+    const next = { arrival: c.arrival, leave: c.leave, skip: false, tilt: c.tilt, engine: c.engine, ...fields };
+    const res = await api.cut_mark(c.rel, next.arrival, next.leave, next.skip, next.tilt, next.engine);
+    if (res.error) { $("#cut-err").textContent = res.error; return; }
+    $("#cut-err").textContent = "";
+    CN.clips = res.clips;
+    cutRender();
+  }
+
+  function cutResult(r) {
+    const names = { numero: "Numéro seul", voiture: "Suivre la voiture" };
+    const label = (m) => names[m] || m;
+    const pct = (k, n) => (n ? `${k}/${n} (${Math.round(k / n * 100)} %)` : "—");
+    const row = (title, key, f) => `<tr><td>${title}</td>` + r.methods.map((m) => `<td>${f(r[key][m])}</td>`).join("") + "</tr>";
+    const block = (name, key) => `<tr><th colspan="${r.methods.length + 1}">${name}</th></tr>` +
+      row("Voiture coupée à l'entrée", key, (s) => pct(s.cut_in, s.clips)) +
+      row("Voiture coupée à la sortie", key, (s) => pct(s.cut_out, s.clips)) +
+      row("Coupes parfaites", key, (s) => pct(s.perfect, s.clips)) +
+      row("Plan vide en trop (moyenne)", key, (s) => (s.clips ? String(s.empty_mean).replace(".", ",") + " s" : "—")) +
+      row("Écart médian à la vérité", key, (s) => (s.clips ? String(s.err_median).replace(".", ",") + " s" : "—"));
+    $("#cut-table").innerHTML = `<tr><th>Critère</th>${r.methods.map((m) => `<th>${esc(label(m))}</th>`).join("")}</tr>` +
+      block(`Tous les clips (${r.evaluated})`, "all") + block("De nuit", "night") + block("De jour", "day");
+    $("#cut-sum").innerHTML = `<li>${r.evaluated} clips mesurés sur ${r.noted} notés. Marges du montage : 2 s avant, 2 s après ; « coupée » = voiture visible à l'écran après le début du clip (ou disparue avant la fin) de plus de 0,2 s.</li>`;
+    $("#cut-result").hidden = false;
+    $("#cut-open").hidden = false;
+    $("#cut-open").onclick = () => api.open_folder(r.page);
+  }
+
+  function bindCut() {
+    if (!boot || !boot.benchmark) return;
+    const d = $("#cut");
+    const err = (m) => { $("#cut-err").textContent = m || ""; };
+    const v = $("#cut-v");
+    $("#v-cut").hidden = false;
+    $("#v-cut").addEventListener("click", async () => {
+      err("");
+      const res = await api.cut_open(false);
+      if (res.error) { toast(res.error, true); return; }
+      CN.clips = res.clips;
+      CN.sel = Math.max(0, CN.clips.findIndex((c) => !(c.skip || (c.arrival != null && c.leave != null))));
+      $("#cut-result").hidden = true;
+      d.showModal();
+      if (CN.clips.length) cutSelect(CN.sel); else cutRender();
+    });
+    d.addEventListener("click", (ev) => {   // le focus ne reste pas sur un bouton : les flèches pilotent la vidéo
+      const b = ev.target.closest("button");
+      if (b && b.id !== "cut-close") b.blur();
+    });
+    $("#cut-close").addEventListener("click", () => { v.pause(); d.close(); });
+    d.addEventListener("close", () => v.pause());
+    $("#cut-create").addEventListener("click", async () => {
+      err("");
+      $("#cut-create").disabled = true;
+      const res = await api.cut_open(true);
+      $("#cut-create").disabled = false;
+      if (res.error) { err(res.error); return; }
+      CN.clips = res.clips;
+      cutSelect(0);
+    });
+    $("#cut-in").addEventListener("click", () => cutMark({ arrival: +v.currentTime.toFixed(2) }));
+    $("#cut-out").addEventListener("click", () => cutMark({ leave: +v.currentTime.toFixed(2) }));
+    $("#cut-tilt").addEventListener("click", () => cutMark({ tilt: +v.currentTime.toFixed(2) }));
+    $("#cut-engine").addEventListener("click", () => cutMark({ engine: +v.currentTime.toFixed(2) }));
+    $("#cut-skip").addEventListener("click", () => cutMark({ skip: !(CN.clips[CN.sel] || {}).skip }));
+    $("#cut-prev").addEventListener("click", () => cutSelect(CN.sel - 1));
+    $("#cut-next").addEventListener("click", () => cutSelect(CN.sel + 1));
+    $("#cut-todo").addEventListener("click", () => {
+      const n = CN.clips.length;
+      for (let k = 1; k <= n; k++) {
+        const i = (CN.sel + k) % n, c = CN.clips[i];
+        if (!(c.skip || (c.arrival != null && c.leave != null))) { cutSelect(i); return; }
+      }
+      err("Tous les clips sont notés : tu peux mesurer.");
+    });
+    $("#cut-list").addEventListener("click", (ev) => {
+      const b = ev.target.closest("[data-i]");
+      if (b) cutSelect(+b.dataset.i);
+    });
+    v.addEventListener("timeupdate", () => { $("#cut-t").textContent = fmtS(v.currentTime); });
+    v.addEventListener("seeked", () => { $("#cut-t").textContent = fmtS(v.currentTime); });
+    d.addEventListener("keydown", (ev) => {
+      if (!CN.clips.length || ev.target.closest("button")) return;
+      const step = ev.shiftKey ? 1 : 0.1;
+      if (ev.key === "ArrowRight") { v.currentTime = Math.min(v.duration || 1e9, v.currentTime + step); ev.preventDefault(); }
+      else if (ev.key === "ArrowLeft") { v.currentTime = Math.max(0, v.currentTime - step); ev.preventDefault(); }
+      else if (ev.key === " ") { (v.paused ? v.play() : v.pause()); ev.preventDefault(); }
+      else if (ev.key === "i" || ev.key === "I") $("#cut-in").click();
+      else if (ev.key === "o" || ev.key === "O") $("#cut-out").click();
+      else if (ev.key === "c" || ev.key === "C") $("#cut-tilt").click();
+      else if (ev.key === "m" || ev.key === "M") $("#cut-engine").click();
+    });
+    $("#cut-go").addEventListener("click", async () => {
+      err("");
+      $("#cut-go").disabled = true;
+      $("#cut-go").textContent = "Mesure en cours…";
+      const r = await api.cut_evaluate();
+      $("#cut-go").textContent = "Mesurer";
+      cutRender();
+      if (r.error) { err(r.error); return; }
+      cutResult(r);
+    });
   }
 
   function bindVerifier() {
@@ -1308,13 +1449,15 @@
     if (res.error) { $("#m-err").textContent = res.error; return; }
     $("#m-err").textContent = "";
     M.folder = path;
+    M.carModel = res.car_model !== false;   // modèle « voiture » installé ?
+    $("#m-car").disabled = !M.carModel;
+    $("#m-car-s").textContent = M.carModel ? CAR_HINT : "Modèle de détection des voitures absent : option indisponible.";
     M.clips = res.clips;
     M.all = res.clips.slice();
     M.name = res.name;
     $("#m-out").value = res.output;
     $("#m-number").value = path;
-    // Numéro, pilote et copilote changent à chaque film.
-    $("#m-numero").value = (res.name || "").startsWith("_") ? "" : (res.name || "").slice(0, 8);
+    // Pilote et copilote changent à chaque film.
     $("#m-pilote").value = "";
     $("#m-copilote").value = "";
     M.cuts = {};
@@ -1335,7 +1478,7 @@
     const d = w.duration || 0;
     if (w.arrival == null) return { start: 0, end: d };
     const end = Math.min(d, w.leave + ma);
-    if (first) return { start: Math.max(0, w.arrival - Math.min(w.arrival, im)), end };
+    if (first) return { start: Math.max(0, w.arrival - im), end };
     return { start: Math.max(0, w.arrival - mb), end };
   }
 
@@ -1351,7 +1494,7 @@
     M.winLoading = true;
     renderMontage();
     const res = await api.montage_windows({ clips: need, margin_before: S.montage.margin_before,
-      margin_after: S.montage.margin_after, intro_max: S.montage.intro_max });
+      margin_after: S.montage.margin_after, intro_max: S.montage.intro_max, car_cut: !!S.montage.car_cut });
     M.winLoading = false;
     if (res.error) $("#m-err").textContent = res.error;
     else for (const w of res.clips) M.win[w.path] = w;
@@ -1467,16 +1610,10 @@
     t.textContent = r || "Nom du rallye";
     t.classList.toggle("ph", !r);
     $("#m-card-date").textContent = metaValue("date");
-    const num = metaValue("numero");
-    $("#m-card-badge").hidden = !num;
-    $("#m-card-num").textContent = num;
     $("#m-card-pilote").textContent = metaValue("pilote") ? `Pilote : ${metaValue("pilote")}` : "";
     $("#m-card-copilote").textContent = metaValue("copilote") ? `Copilote : ${metaValue("copilote")}` : "";
     $("#m-card-monteur").textContent = metaValue("monteur") ? `Montage : ${metaValue("monteur")}` : "";
-    const has = !!S.montage.logo && !!M.logoSrc;
-    $("#m-card-logo").hidden = !has;
-    if (has) $("#m-card-logo").src = M.logoSrc;
-    $(".m-card-in").classList.toggle("has-logo", has);
+    // Le logo n'apparait qu'apres la presentation : il n'est pas dessine sur la carte.
     $("#m-logo-n").textContent = S.montage.logo ? (S.montage.logo_name || "Logo") : "Aucun logo";
     $("#m-logo-n").classList.toggle("on", !!S.montage.logo);
     $("#m-logo-x").hidden = !S.montage.logo;
@@ -1487,8 +1624,9 @@
     const maxW = $("#m-card").clientWidth * 0.6;
     while (maxW > 0 && t.scrollWidth > maxW && size > 5) { size *= 0.94; t.style.fontSize = `${size}cqh`; }
     $("#m-sum-cut").textContent = S.montage.manual
-      ? `coupes à la main · présentation ${S.montage.intro_max} s max`
-      : `avant ${S.montage.margin_before} s · après ${S.montage.margin_after} s · présentation ${S.montage.intro_max} s max`;
+      ? `coupes à la main · présentation ${S.montage.intro_max} s`
+      : `avant ${S.montage.margin_before} s · après ${S.montage.margin_after} s · présentation ${S.montage.intro_max} s`
+        + (S.montage.car_cut ? " · coupe sur la voiture" : "");
   }
 
   function moveClip(from, to) {
@@ -1497,6 +1635,8 @@
     M.clips.splice(to, 0, c);
     renderMontage();
   }
+
+  const CAR_HINT = "Le clip s'ouvre dès que la voiture apparaît et se ferme quand elle a disparu, et non quand le numéro devient lisible. Un peu plus long à préparer.";
 
   function bindMontage() {
     for (const el of $$("[data-meta]")) {
@@ -1519,6 +1659,13 @@
         if (S.montage.manual) renderMontage(); else renderCard();   // coupes auto recalculées
       });
     }
+    $("#m-car").checked = !!S.montage.car_cut;
+    $("#m-car").addEventListener("change", (ev) => {
+      S.montage.car_cut = ev.target.checked;
+      saveSoon();
+      M.win = {};   // fenêtres recalculées avec ou sans le suivi de la voiture
+      if (S.montage.manual) loadCuts(); else renderMontage();
+    });
     $("#m-manual").checked = !!S.montage.manual;
     $("#m-manual").addEventListener("change", (ev) => {
       S.montage.manual = ev.target.checked;
@@ -1642,7 +1789,7 @@
     }) : null;
     const res = await api.start_montage({ clips: M.clips.map((c) => c.path), metadata: meta, output: M.output,
       margin_before: S.montage.margin_before, margin_after: S.montage.margin_after,
-      intro_max: S.montage.intro_max, mode: S.montage.mode || "rapide", cuts });
+      intro_max: S.montage.intro_max, mode: S.montage.mode || "rapide", cuts, car_cut: !!S.montage.car_cut });
     if (res.error) { $("#m-err").textContent = res.error; return; }
     M.running = true;
     running = true;

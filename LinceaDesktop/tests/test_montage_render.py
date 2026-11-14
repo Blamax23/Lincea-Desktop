@@ -55,6 +55,9 @@ def luma(path, t, tmp):
     return ImageStat.Stat(Image.open(img).convert("L")).mean[0]
 
 
+DISSOLVE_S = 0.3   # clip 2 de 1,2 s : le fondu est limite au quart du plus court des deux clips
+
+
 def two_clips(tmp_path, quiet_second=False):
     root = tmp_path / "sortie"
     (root / "12").mkdir(parents=True)
@@ -65,14 +68,14 @@ def two_clips(tmp_path, quiet_second=False):
 
 
 # ── Pas d'accroc, son continu ────────────────────────────────────────────────
-@pytest.mark.parametrize("mode,step", [("rapide", 0.02), ("compact", 0.0333)])
-def test_frames_are_perfectly_regular_and_sound_matches(tmp_path, no_yolo, mode, step):
+@pytest.mark.parametrize("mode,total", [("rapide", 15.0), ("compact", 14.5)])   # compact : 0,5 s de fondu enchaine
+def test_frames_are_perfectly_regular_and_sound_matches(tmp_path, no_yolo, mode, total):
     out = tmp_path / "film.mp4"
     ok, _ = run_montage(two_clips(tmp_path), out, mode=mode)
     assert ok
-    assert frame_steps(out) == {step}                       # aucune image tenue plus longtemps
+    assert frame_steps(out) == {0.02}                       # aucune image tenue plus longtemps, 50 i/s dans les deux modes
     v, a = stream_duration(out, "v:0"), stream_duration(out, "a:0")
-    assert abs(v - a) <= 0.03 and 14.9 <= v <= 15.1
+    assert abs(v - a) <= 0.03 and abs(v - total) <= 0.1
     assert me.decodes_cleanly(out)
 
 
@@ -113,8 +116,11 @@ def test_fades_everywhere(tmp_path, no_yolo, mode):
     assert mid > 60
     assert luma(out, 0.0, tmp_path) < mid / 8               # ouverture depuis le noir
     assert luma(out, d - 0.04, tmp_path) < mid / 8          # fin vers le noir
-    assert luma(out, 8.0 - 0.04, tmp_path) < mid / 4        # fondu au noir au raccord (sortie du clip 1)
-    assert luma(out, 8.0 + 0.02, tmp_path) < mid / 4        # ... et entree du clip 2
+    if mode == "rapide":
+        assert luma(out, 8.0 - 0.04, tmp_path) < mid / 4    # fondu au noir au raccord (sortie du clip 1)
+        assert luma(out, 8.0 + 0.02, tmp_path) < mid / 4    # ... et entree du clip 2
+    else:
+        assert luma(out, 7.75, tmp_path) > mid * 0.6        # fondu ENCHAINE : jamais de noir au raccord
     assert luma(out, 12.0, tmp_path) > mid * 0.8            # puis de nouveau en pleine lumiere
 
 
@@ -123,8 +129,9 @@ def test_separate_margins_before_and_after(tmp_path, no_yolo):
     out = tmp_path / "film.mp4"
     ok, _ = run_montage(two_clips(tmp_path), out, margin_before=0.5, margin_after=3.0)
     assert ok
-    # clip 1 : carte 0 -> 3, puis jusqu'a 6 + 3 = 9 s ; clip 2 : 3 - 0,5 = 2,5 -> 9 s
-    assert abs(me.probe(out)["duration"] - (9.0 + 6.5)) <= 0.05
+    # clip 1 : carte 0 -> 3, puis jusqu'a 6 + 3 = 9 s ; clip 2 : 3 - 0,5 = 2,5 -> 9 s ;
+    # moins 0,5 s de recouvrement (fondu enchaine, mode compact)
+    assert abs(me.probe(out)["duration"] - (9.0 + 6.5 - 0.5)) <= 0.05
 
 
 @pytest.mark.parametrize("mode", ["rapide", "compact"])
@@ -134,16 +141,17 @@ def test_manual_cuts(tmp_path, no_yolo, mode):
              {"path": str(clips[1]), "start": 4.0, "end": 5.2}]
     events, out = [], tmp_path / "film.mp4"
     assert me.build_auto_montage(items, {"rallye": "R"}, str(out), "apex.pt", on_event=events.append, mode=mode)
-    assert abs(me.probe(out)["duration"] - (6.5 + 1.2)) <= 0.05
+    overlap = DISSOLVE_S if mode == "compact" else 0.0     # le fondu enchaine recouvre les deux clips
+    assert abs(me.probe(out)["duration"] - (6.5 + 1.2 - overlap)) <= 0.05
     assert any("coupe à la main" in e.get("message", "") for e in events)
     m = json.loads(next(me.MEASURES_DIR.glob("*.json")).read_text())
     assert m["parametres"]["coupes_main"] == 2 and m["parametres"]["fenetres_tri"] == 0
 
 
 def test_manual_cut_is_kept_inside_the_video(tmp_path, no_yolo):
-    assert me._manual_cut(1, {"start": -3, "end": 99, "arrival": 3}, 10.0, 7.0) == (0.0, 10.0, 3.0)
+    assert me._manual_cut(1, {"start": -3, "end": 99, "arrival": 3}, 10.0, 7.0) == (0.0, 10.0, 7.0)   # carte = duree reglee
     assert me._manual_cut(2, {"start": 9.9, "end": 2}, 10.0, 7.0) == (9.5, 10.0, 0.0)
-    assert me._manual_cut(1, {"start": 2, "end": 8}, 10.0, 7.0) == (2.0, 8.0, 2.0)   # arrivee inconnue : 1/3
+    assert me._manual_cut(1, {"start": 2, "end": 8}, 10.0, 7.0) == (2.0, 8.0, 6.0)   # bornee au clip
     assert me._manual_cut(1, {"start": "x", "end": 8}, 10.0, 7.0) is None
 
 
@@ -165,7 +173,7 @@ def test_b_frames_fall_back_to_compact(tmp_path, no_yolo):
     write_progress(root, rec(root, "C0001.MP4", "12", 3.0, 6.0))
     out = tmp_path / "film.mp4"
     ok, events = run_montage([root / "12" / "C0001.MP4"], out, mode="rapide")
-    assert ok and me.probe(out)["fps"] == "30/1"
+    assert ok and me.probe(out)["fps"] == "50/1"
     assert any("images B" in e.get("message", "") for e in events)
 
 
@@ -181,8 +189,8 @@ def test_card_layout(tmp_path):
     assert img.size == (1920, 1080)
     assert img.getpixel((1910, 540))[3] < 30                       # droite : l'image reste visible
     assert img.getpixel((10, 540))[3] > 180                         # gauche : assombrie pour le texte
-    badge = img.getpixel((1920 - 81 - 30, 81 + 40))                 # dans le badge du numero (couleur Lincea)
-    assert badge[:3] == card.ACCENT and badge[3] == 255
+    assert img.getpixel((1920 - 81 - 30, 81 + 40))[3] < 30         # pas de badge de numero en haut a droite
+    assert card.ACCENT == (251, 20, 0)                              # rouge d'adrillerallye.com
     bar = img.getpixel((int(0.075 * 1080 - 0.022 * 1080 + 3), 800))   # filet a gauche du titre
     assert bar[:3] == card.ACCENT
 
@@ -201,11 +209,36 @@ def test_card_without_number_or_with_missing_fonts(tmp_path, monkeypatch):
 
 def test_card_appears_and_disappears_in_the_film(tmp_path, no_yolo):
     out = tmp_path / "film.mp4"
-    assert me.build_auto_montage([{"path": str(two_clips(tmp_path)[0])}], META, str(out), "apex.pt", mode="compact")
-    # badge du numero (haut droite) : absent au tout debut, present a 1,5 s, parti a l'arrivee (3 s)
-    def badge_luma(t):
+    assert me.build_auto_montage([{"path": str(two_clips(tmp_path)[0])}], META, str(out), "apex.pt", intro_max=3.0, mode="compact")
+    # la carte (degrade sombre a gauche) : absente au tout debut, presente a 1,5 s, partie a l'arrivee (3 s)
+    def card_luma(t):
         img = tmp_path / "b.png"
         subprocess.run([FFMPEG, "-v", "error", "-y", "-ss", f"{t:.2f}", "-i", str(out), "-frames:v", "1",
-                        "-vf", "crop=60:60:1920-140:80", str(img)], check=True)
+                        "-vf", "crop=700:120:80:700", str(img)], check=True)
         return ImageStat.Stat(Image.open(img).convert("L")).mean[0]
-    assert badge_luma(0.05) < 20 and badge_luma(1.5) > 100 and badge_luma(3.2) < 20
+    assert card_luma(1.5) > card_luma(0.05) + 5 and card_luma(3.2) < card_luma(1.5) - 5
+
+
+# ── Logo du film : au centre, puis en bas a gauche jusqu'a la fin ────────────
+def region_mean(path, t, tmp, cx, cy, half_w=30, half_h=10):
+    """Luminosite autour de (cx, cy), exprimes pour une image de 1280 x 720."""
+    k = me.probe(path)["width"] / 1280
+    img = tmp / "r.png"
+    subprocess.run([FFMPEG, "-v", "error", "-y", "-ss", f"{t:.3f}", "-i", str(path), "-frames:v", "1",
+                    "-vf", f"crop={int(2 * half_w * k)}:{int(2 * half_h * k)}:{int((cx - half_w) * k)}:{int((cy - half_h) * k)}",
+                    str(img)], check=True)
+    return ImageStat.Stat(Image.open(img).convert("L")).mean[0]
+
+
+@pytest.mark.parametrize("mode", ["rapide", "compact"])
+def test_logo_appears_bottom_left_once_the_presentation_is_over(tmp_path, no_yolo, mode):
+    logo = tmp_path / "logo.png"
+    Image.new("RGBA", (400, 150), (255, 255, 255, 255)).save(logo)
+    out = tmp_path / "film.mp4"
+    ok, _ = run_montage(two_clips(tmp_path), out, mode=mode, metadata={"rallye": "R", "logo": str(logo)})
+    assert ok and me.decodes_cleanly(out)
+    assert region_mean(out, 1.0, tmp_path, 640, 360) < 40           # jamais au centre
+    assert region_mean(out, 1.5, tmp_path, 101, 664) < 40           # pas de logo pendant la presentation
+    assert region_mean(out, 5.0, tmp_path, 101, 664) > 200          # apres la carte : toujours
+    assert region_mean(out, 12.0, tmp_path, 101, 664) > 200         # ... dans le clip suivant aussi
+    assert region_mean(out, 5.0, tmp_path, 1179, 664) < 40          # et seulement la

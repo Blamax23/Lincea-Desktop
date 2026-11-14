@@ -20,7 +20,7 @@ import ai_models
 from app_common import detect_machine, PRESETS
 from log_setup import get_logger
 
-from . import account, benchmark, montage_job, reports, sort_job
+from . import account, benchmark, cutbench, montage_job, reports, sort_job
 from . import training_export   # TEMPORAIRE : recolte des corrections (a retirer en prod)
 from .edition import LICENSE_REQUIRED
 from .media_server import MediaServer
@@ -330,6 +330,51 @@ class Api:
             return {**benchmark.public(report), **benchmark.save_report(report)}
         return self._bench_call(run)
 
+    # ── Coupe du montage : notes a la main (edition libre seulement) ──────
+    def _cut_call(self, fn):
+        if LICENSE_REQUIRED:
+            return {"error": "La mesure de la coupe est réservée à l'édition libre."}
+        if self._verifier is None:
+            return {"error": "Ouvre d'abord le dossier trié et corrigé."}
+        try:
+            return fn(self._verifier.root)
+        except cutbench.CutError as exc:
+            return {"error": str(exc)}
+        except Exception as exc:
+            log.exception("Mesure de la coupe impossible")
+            return {"error": f"Opération impossible : {exc}"}
+
+    def _cut_public(self, data, root):
+        if self._media is None:
+            self._media = MediaServer()
+        self._media.roots["c"] = Path(root)
+        for c in data["clips"]:
+            c["url"] = self._media.url(c["rel"], root="c")
+        return data
+
+    def cut_open(self, create=False):
+        """Echantillon de clips a noter (le cree si `create`)."""
+        def run(root):
+            data = cutbench.start_set(root) if create else cutbench.load(root)
+            return self._cut_public(data, root)
+        return self._cut_call(run)
+
+    def cut_mark(self, rel, arrival=None, leave=None, skip=False, tilt=None, engine=None):
+        def run(root):
+            data = cutbench.mark(root, rel, arrival, leave, skip, tilt, engine)
+            return self._cut_public(data, root)
+        return self._cut_call(run)
+
+    def cut_evaluate(self):
+        """Compare le numero seul et le suivi de la voiture aux notes."""
+        def run(root):
+            models = {}
+            car = montage_job.resolve_car_model()
+            if car is not None:
+                models["voiture"] = car
+            return cutbench.evaluate(root, models)
+        return self._cut_call(run)
+
     def bench_open(self, path):
         """Ouvre un compte rendu ou son dossier (seulement dans ~/Lincea_benchmarks)."""
         if LICENSE_REQUIRED:
@@ -376,7 +421,8 @@ class Api:
         p = payload or {}
         try:
             return {"clips": montage_job.plan_windows(p.get("clips") or [], p.get("margin_before"),
-                                                      p.get("margin_after"), p.get("intro_max"))}
+                                                      p.get("margin_after"), p.get("intro_max"),
+                                                      bool(p.get("car_cut")))}
         except ValueError as exc:
             return {"error": str(exc)}
         except Exception as exc:
@@ -394,7 +440,7 @@ class Api:
         for c in clips:
             c["thumb"] = self._media.url(c["name"], thumb=True, root="m")
         return {"clips": clips, "output": montage_job.default_output(folder),
-                "name": Path(folder).name}
+                "name": Path(folder).name, "car_model": montage_job.resolve_car_model() is not None}
 
     def montage_pick_logo(self):
         import webview
@@ -431,7 +477,7 @@ class Api:
             self._job = montage_job.start_montage(
                 p.get("clips") or [], p.get("metadata") or {}, p.get("output") or "",
                 p.get("margin_before", p.get("margin")), p.get("margin_after", p.get("margin")),
-                p.get("intro_max"), p.get("mode") or "rapide", p.get("cuts"))
+                p.get("intro_max"), p.get("mode") or "rapide", p.get("cuts"), bool(p.get("car_cut")))
         except ValueError as exc:
             return {"error": str(exc)}
         return {"ok": True}

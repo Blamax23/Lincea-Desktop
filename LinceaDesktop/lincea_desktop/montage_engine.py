@@ -2,7 +2,7 @@
 
 Remplace (pour cette interface) classifier/src/montage.py, sans le modifier :
 meme resultat (un clip par passage, coupe [arrivee - marge ; sortie + marge],
-carte de presentation sur le debut du premier, 1920 x 1080 a 30 i/s), mais :
+carte de presentation sur le debut du premier, 1920 x 1080), mais :
 
 1. la fenetre du passage est REPRISE DU TRI quand c'est possible
    (_PROGRESS.json : debut et fin du passage dans la video copiee telle
@@ -22,11 +22,13 @@ Deux modes de rendu :
   la partie copiee sur des images cles. Exige des clips au meme format
   H.264 ; sinon, ou au moindre echec, le montage repasse en « compact ».
   Fichier 3 a 5 fois plus lourd.
-- « compact » : tout est reencode en 1920 x 1080 a 30 i/s.
+- « compact » : tout est reencode en 1920 x 1080 a 50 i/s, avec un fondu
+  enchaine entre les passages et le logo fixe en bas a gauche des la fin de la presentation. En « rapide », un logo oblige a reencoder
+  chaque clip (au format exact de la camera) : rien ne peut plus etre copie.
 
 Rendu commun aux deux modes :
-- fondus partout : ouverture et fin du film depuis/vers le noir, fondu au
-  noir court entre deux passages ;
+- fondus partout : ouverture et fin du film depuis/vers le noir ; entre deux
+  passages, fondu au noir court (« rapide ») ou fondu enchaine (« compact ») ;
 - son : une seule piste pour tout le film, calee image par image sur la
   video ; chaque clip est amene au meme volume (-16 LUFS, gain fixe : la
   voiture qui approche reste plus forte), limiteur, fondus ;
@@ -53,7 +55,7 @@ from pathlib import Path
 import perf
 from fftools import FFMPEG, FFPROBE, ffmpeg_available
 from log_setup import get_logger
-from montage import MEASURES_DIR, TARGET_FPS, TARGET_H, TARGET_W
+from montage import MEASURES_DIR, TARGET_H, TARGET_W
 
 from . import card
 
@@ -68,8 +70,10 @@ DETECT_IMGSZ = 512
 DETECT_CONF = 0.25
 WINDOW_TOLERANCE = 0.5             # s : fin de passage au-dela de la duree du clip -> refusee
 
+COMPACT_FPS = 50                   # cadence du mode compact (les rushes sont en 50 i/s : rien n'est perdu)
 _VF = (f"scale={TARGET_W}:{TARGET_H}:force_original_aspect_ratio=decrease,"
-       f"pad={TARGET_W}:{TARGET_H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={TARGET_FPS}")
+       f"pad={TARGET_W}:{TARGET_H}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={COMPACT_FPS}")
+DISSOLVE = 0.5                     # s : fondu enchaine entre deux passages (mode compact)
 # Fondus (s) et carte de presentation.
 FADE_FILM_IN = 0.8                 # ouverture du film depuis le noir
 FADE_FILM_OUT = 1.2                # fin du film vers le noir
@@ -258,6 +262,93 @@ def detect_window(path, model, info: dict, stop_event=None):
     return first, last
 
 
+# ── 2 bis. Suivi de la voiture (option « Suivre la voiture ») ─────────────────
+# Le modele du tri ne voit que le NUMERO : la fenetre s'ouvre quand il devient
+# lisible et se ferme quand il ne l'est plus, alors que la voiture est visible
+# bien avant et bien apres. Un modele generique (COCO : voiture, bus, camion)
+# elargit cette fenetre tant que LA MEME voiture reste a l'image.
+CAR_CLASSES = (2, 5, 7)            # COCO : car, bus, truck
+CAR_REACH = 10.0                   # s : on ne cherche pas la voiture plus loin que ca avant / apres le numero
+CAR_GAP = 1.5                      # s sans la voiture = elle est partie (ou masquee un instant : on tolere)
+CAR_ANCHOR_MAX = 6.0               # s : duree du passage examinee pour reconnaitre la voiture suivie
+CAR_CONF = 0.15                     # mesure sur 40 clips : 0,25 manquait des voitures de nuit
+CAR_IMGSZ = 640
+
+
+def _car_boxes(model, frame) -> list:
+    """[(x1, y1, x2, y2)] des voitures de l'image."""
+    perf.count("images_voiture")
+    with perf.stage("voiture"):
+        res = model(frame, verbose=False, imgsz=CAR_IMGSZ, conf=CAR_CONF, classes=list(CAR_CLASSES))
+    boxes = res[0].boxes
+    if len(boxes) == 0:
+        return []
+    xyxy = boxes.xyxy
+    xyxy = xyxy.tolist() if hasattr(xyxy, "tolist") else list(xyxy)
+    return [tuple(float(v) for v in b) for b in xyxy]
+
+
+def _area(b) -> float:
+    return max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+
+
+def _same_car(ref, box) -> bool:
+    """`box` est la voiture `ref` vue 0,25 s plus tot ou plus tard : son centre
+    a peu bouge, au regard de la taille de la voiture."""
+    rcx, rcy = (ref[0] + ref[2]) / 2, (ref[1] + ref[3]) / 2
+    bcx, bcy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+    size = max(ref[2] - ref[0], ref[3] - ref[1], box[2] - box[0], box[3] - box[1])
+    return ((rcx - bcx) ** 2 + (rcy - bcy) ** 2) ** 0.5 <= size
+
+
+def _follow(frames, ref, edge_t):
+    """Parcourt `frames` [(t, [boxes])] depuis la voiture `ref`, dans l'ordre
+    donne ; renvoie le dernier instant ou elle est vue (`edge_t` si jamais)."""
+    seen_t = edge_t
+    for t, boxes in frames:
+        near = [b for b in boxes if _same_car(ref, b)]
+        if near:
+            ref = max(near, key=_area)
+            seen_t = t
+        elif abs(t - seen_t) > CAR_GAP:
+            break
+    return seen_t
+
+
+def car_extent(path, info: dict, car_model, arrival: float, leave: float, stop_event=None):
+    """(arrivee, sortie) elargies a la presence de la voiture dont on a lu le
+    numero entre `arrival` et `leave` ; la fenetre d'origine si on ne la
+    retrouve pas (jamais plus etroite)."""
+    duration = info.get("duration") or 0.0
+    anchor = []
+    for t, frame in scan_frames(path, info, stop_event, SCAN_FPS, arrival,
+                                min(max(leave - arrival, 0.5), CAR_ANCHOR_MAX)):
+        boxes = _car_boxes(car_model, frame)
+        if boxes:
+            anchor.append((t, max(boxes, key=_area)))
+    if not anchor or (stop_event is not None and stop_event.is_set()):
+        return arrival, leave
+    first_t, first_box = anchor[0]
+    last_t, last_box = anchor[-1]
+
+    lo = max(0.0, first_t - CAR_REACH)
+    before = []
+    if first_t - lo >= 1 / SCAN_FPS:
+        for t, frame in scan_frames(path, info, stop_event, SCAN_FPS, lo, first_t - lo):
+            before.append((t, _car_boxes(car_model, frame)))
+    new_first = _follow(reversed(before), first_box, first_t)
+
+    after = []
+    reach = min(CAR_REACH, duration - last_t) if duration else CAR_REACH
+    if reach >= 1 / SCAN_FPS:
+        for t, frame in scan_frames(path, info, stop_event, SCAN_FPS, last_t, reach):
+            after.append((t, _car_boxes(car_model, frame)))
+    new_last = _follow(after, last_box, last_t)
+    if stop_event is not None and stop_event.is_set():
+        return arrival, leave
+    return min(arrival, new_first), max(leave, new_last)
+
+
 # ── 3. Encodeur ──────────────────────────────────────────────────────────────
 HW_CANDIDATES = {
     "darwin": ["h264_videotoolbox"],
@@ -292,7 +383,7 @@ def _encoder_works(enc: str) -> bool:
     """Un encodeur liste par ffmpeg peut manquer de pilote ou de carte : on
     encode une seconde de mire pour le savoir."""
     cmd = [FFMPEG, "-v", "error", "-nostdin", "-f", "lavfi",
-           "-i", f"testsrc2=s={TARGET_W}x{TARGET_H}:r={TARGET_FPS}", "-t", "1",
+           "-i", f"testsrc2=s={TARGET_W}x{TARGET_H}:r={COMPACT_FPS}", "-t", "1",
            *encoder_args(enc), "-f", "null", "-"]
     try:
         return _run(cmd, timeout=30).returncode == 0
@@ -323,7 +414,7 @@ def pick_encoder(refresh: bool = False) -> str:
 
 # ── Rendu des morceaux ───────────────────────────────────────────────────────
 MODES = ("rapide", "compact")
-MODE_LABELS = {"rapide": "Rapide, qualité d'origine", "compact": "Compact, 1080p 30 i/s"}
+MODE_LABELS = {"rapide": "Rapide, qualité d'origine", "compact": "Compact, 1080p 50 i/s"}
 _X264_PROFILES = {"High": "high", "Main": "main", "Constrained Baseline": "baseline",
                   "Baseline": "baseline"}
 
@@ -426,21 +517,16 @@ def card_filter(lead: float, w: int, h: int) -> str:
 
 def encode_part(src, a: float, b: float, info: dict, out: Path, *, compact: bool, enc: str,
                 fade_in: float = 0.0, fade_out: float = 0.0, card_png: Path = None,
-                lead: float = 0.0) -> bool:
-    """Encode [a ; b] (video seule) : au format compact (1080p 30 i/s, `enc`)
+                lead: float = 0.0, logo: dict = None) -> bool:
+    """Encode [a ; b] (video seule) : au format compact (1080p 50 i/s, `enc`)
     ou au format exact de la camera (x264, meme profil et niveau) pour se
-    raccorder a une partie copiee. Fondus et carte en option."""
+    raccorder a une partie copiee. Carte, logo et fondus en option."""
     dur = max(0.05, b - a)
     w, h = (TARGET_W, TARGET_H) if compact else (info["width"], info["height"])
-    fps = str(TARGET_FPS) if compact else (info.get("fps") or "30")
-    vf = ([_VF] if compact else []) + _fades(dur, fade_in, fade_out)
+    fps = COMPACT_FPS if compact else (info.get("fps") or "30")
     cmd = [FFMPEG, "-y", "-v", "error", "-nostdin", "-ss", f"{a:.3f}", "-t", f"{dur:.3f}", "-i", str(src)]
-    if card_png is not None and lead > 0:
-        cmd += ["-framerate", fps, "-loop", "1", "-i", str(card_png)]
-        graph = (f"[0:v]{','.join(vf) or 'null'}[v];[1:v]{card_filter(lead, w, h)}[c];"
-                 f"[v][c]overlay=0:0:shortest=1[vout]")
-    else:
-        graph = f"[0:v]{','.join(vf) or 'null'}[vout]"
+    graph = _compose(cmd, _VF if compact else "null", dur, w, h, fps, fade_in=fade_in, fade_out=fade_out,
+                     card_png=card_png, lead=lead, logo=logo)
     cmd += ["-filter_complex", graph, "-map", "[vout]", "-an"]
     if compact:
         cmd += encoder_args(enc)
@@ -458,6 +544,71 @@ def encode_part(src, a: float, b: float, info: dict, out: Path, *, compact: bool
     if res.returncode != 0:
         log.warning("Encodage de %s impossible (%s) : %s", Path(src).name, enc or "camera",
                     res.stderr.decode("utf-8", "replace")[-500:])
+    return res.returncode == 0 and out.exists() and out.stat().st_size > 0
+
+
+def _logo_overlay(src_label: str, idx: int, logo: dict, lead: float, out_label: str) -> str:
+    """Filtre qui pose le logo du film, fixe en bas a gauche, sur `src_label`
+    (entree ffmpeg `idx` = PNG du logo). Dans la partie qui porte la carte
+    (`lead` > 0), il n'apparait (en fondu) qu'une fois la presentation finie."""
+    sw, sh, sx, sy = logo["small"]
+    appear = f",fade=t=in:st={lead:.3f}:d=0.3:alpha=1" if lead > 0 else ""
+    return f"[{idx}:v]format=rgba{appear}[lg{idx}];[{src_label}][lg{idx}]overlay={sx}:{sy}:shortest=1[{out_label}]"
+
+
+def _compose(cmd: list, base: str, dur: float, w: int, h: int, fps, *, fade_in: float, fade_out: float,
+             card_png, lead: float, logo) -> str:
+    """Ajoute a `cmd` les entrees de la carte et du logo, et renvoie le
+    filter_complex : `base` (filtres sur la video, [0:v]) ; carte de
+    presentation ; logo du film ; puis fondus d'ouverture / de fin du film PAR
+    DESSUS (le logo s'estompe avec l'image). Sortie : [vout]."""
+    graph, cur, idx = [f"[0:v]{base}[s0]"], "s0", 1
+    carded = card_png is not None and lead > 0
+    if carded:
+        cmd += ["-framerate", str(fps), "-loop", "1", "-i", str(card_png)]
+        graph.append(f"[{idx}:v]{card_filter(lead, w, h)}[c];[{cur}][c]overlay=0:0:shortest=1[s1]")
+        cur, idx = "s1", idx + 1
+    if logo is not None:
+        cmd += ["-framerate", str(fps), "-loop", "1", "-i", str(logo["small_png"])]
+        graph.append(_logo_overlay(cur, idx, logo, lead if carded else 0.0, "s2"))
+        cur = "s2"
+    graph.append(f"[{cur}]{','.join(_fades(dur, fade_in, fade_out)) or 'null'}[vout]")
+    return ";".join(graph)
+
+
+def encode_compact(src, a: float, b: float, out: Path, enc: str, *, fade_in: float = 0.0, fade_out: float = 0.0,
+                   card_png: Path = None, lead: float = 0.0, logo: dict = None) -> bool:
+    """Mode compact : encode [a ; b] (video seule) en 1080p 50 i/s, avec la
+    carte de presentation (1er clip), le logo et les fondus du film."""
+    dur = max(0.05, b - a)
+    cmd = [FFMPEG, "-y", "-v", "error", "-nostdin", "-ss", f"{a:.3f}", "-t", f"{dur:.3f}", "-i", str(src)]
+    graph = _compose(cmd, _VF, dur, TARGET_W, TARGET_H, COMPACT_FPS, fade_in=fade_in, fade_out=fade_out,
+                     card_png=card_png, lead=lead, logo=logo)
+    cmd += ["-filter_complex", graph, "-map", "[vout]", "-an", *encoder_args(enc),
+            "-t", f"{dur:.3f}", "-f", "mpegts", str(out)]
+    res = _run(cmd)
+    if res.returncode != 0:
+        log.warning("Encodage de %s impossible (%s) : %s", Path(src).name, enc, res.stderr.decode("utf-8", "replace")[-500:])
+    return res.returncode == 0 and out.exists() and out.stat().st_size > 0
+
+
+def encode_dissolve(src_a, a_start: float, src_b, b_start: float, d: float, out: Path, enc: str,
+                    logo: dict = None) -> bool:
+    """Fondu enchaine de `d` s : la fin du clip A ([a_start ; a_start + d]) se
+    fond dans le debut du clip B ([b_start ; b_start + d])."""
+    cmd = [FFMPEG, "-y", "-v", "error", "-nostdin", "-ss", f"{a_start:.3f}", "-t", f"{d:.3f}", "-i", str(src_a),
+           "-ss", f"{b_start:.3f}", "-t", f"{d:.3f}", "-i", str(src_b)]
+    graph = [f"[0:v]{_VF}[a];[1:v]{_VF}[b];[a][b]xfade=transition=fade:duration={d:.3f}:offset=0[x]"]
+    cur = "x"
+    if logo is not None:
+        cmd += ["-framerate", str(COMPACT_FPS), "-loop", "1", "-i", str(logo["small_png"])]
+        graph.append(_logo_overlay(cur, 2, logo, 0.0, "y"))
+        cur = "y"
+    cmd += ["-filter_complex", ";".join(graph), "-map", f"[{cur}]", "-an", *encoder_args(enc),
+            "-t", f"{d:.3f}", "-f", "mpegts", str(out)]
+    res = _run(cmd)
+    if res.returncode != 0:
+        log.warning("Fondu enchaine impossible (%s) : %s", enc, res.stderr.decode("utf-8", "replace")[-500:])
     return res.returncode == 0 and out.exists() and out.stat().st_size > 0
 
 
@@ -551,10 +702,15 @@ def clip_gain(lufs) -> float:
     return 0.0 if lufs is None else min(MAX_BOOST_DB, TARGET_LUFS - lufs)
 
 
-def build_audio(clips, out: Path) -> bool:
+def build_audio(clips, out: Path, overlaps=None) -> bool:
     """clips : [(source, debut_s, duree_s, a_du_son)] -> une piste continue :
     chaque morceau a la duree EXACTE de sa video et le meme volume (gain fixe
-    par clip), fondus aux raccords ; puis limiteur et fondus du film."""
+    par clip) ; puis limiteur et fondus du film.
+
+    Raccords : fondu au noir de AUDIO_JOIN de chaque cote ; ou, si `overlaps`
+    est donne ([duree du fondu enchaine entre le clip i et le clip i + 1], en
+    s), fondu enchaine du son sur la meme duree que celui de l'image (la
+    piste est alors plus courte du total des recouvrements)."""
     cmd = [FFMPEG, "-y", "-v", "error", "-nostdin"]
     chains = []
     for i, (src, start, dur, has_audio) in enumerate(clips):
@@ -565,14 +721,26 @@ def build_audio(clips, out: Path) -> bool:
         else:
             cmd += ["-f", "lavfi", "-t", f"{dur + 0.5:.4f}", "-i", "anullsrc=r=48000:cl=stereo"]
         perf.note(f"gain_clip_{i + 1}_db", round(gain, 1))
-        fa = min(AUDIO_JOIN, dur / 4)
-        chains.append(f"[{i}:a:0]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
-                      f"volume={gain:.2f}dB,apad,atrim=duration={dur:.6f},asetpts=PTS-STARTPTS,"
-                      f"afade=t=in:d={fa:.3f},afade=t=out:st={max(0.0, dur - fa):.3f}:d={fa:.3f}[a{i}]")
-    total = sum(c[2] for c in clips)
+        chain = (f"[{i}:a:0]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,"
+                 f"volume={gain:.2f}dB,apad,atrim=duration={dur:.6f},asetpts=PTS-STARTPTS")
+        if overlaps is None:
+            fa = min(AUDIO_JOIN, dur / 4)
+            chain += f",afade=t=in:d={fa:.3f},afade=t=out:st={max(0.0, dur - fa):.3f}:d={fa:.3f}"
+        chains.append(f"{chain}[a{i}]")
+    if overlaps is None:
+        total = sum(c[2] for c in clips)
+        joined = "".join(f"[a{i}]" for i in range(len(clips))) + f"concat=n={len(clips)}:v=0:a=1[m]"
+    else:
+        total = sum(c[2] for c in clips) - sum(overlaps)
+        steps, cur = [], "[a0]"
+        for i in range(1, len(clips)):
+            steps.append(f"{cur}[a{i}]acrossfade=d={overlaps[i - 1]:.4f}:c1=tri:c2=tri[x{i}]")
+            cur = f"[x{i}]"
+        steps.append(f"{cur}anull[m]")
+        joined = ";".join(steps)
     fin, fout = min(FADE_FILM_IN, total / 3), min(FADE_FILM_OUT, total / 3)
-    graph = ";".join(chains) + ";" + "".join(f"[a{i}]" for i in range(len(clips))) + (
-        f"concat=n={len(clips)}:v=0:a=1[m];[m]{LIMITER},aresample=48000,"
+    graph = ";".join(chains) + ";" + joined + (
+        f";[m]{LIMITER},aresample=48000,"
         f"afade=t=in:d={fin:.3f},afade=t=out:st={max(0.0, total - fout):.3f}:d={fout:.3f},"
         f"atrim=duration={total:.6f}[aout]")
     cmd += ["-filter_complex", graph, "-map", "[aout]", "-c:a", "aac", "-b:a", "192k", str(out)]
@@ -590,37 +758,65 @@ def mux(video: Path, audio: Path, out: Path) -> bool:
 
 
 # ── Fenetres des clips ───────────────────────────────────────────────────────
-def passage(clip, info: dict, load_model, stop_event=None):
-    """(arrivee, sortie, provenance) du passage de la voiture dans le clip."""
+def passage(clip, info: dict, load_model, stop_event=None, load_car=None):
+    """(arrivee, sortie, provenance) du passage de la voiture dans le clip.
+    `load_car` (option « Suivre la voiture ») : modele qui elargit la fenetre
+    du numero a toute la presence de la voiture ; provenance « ... + voiture »
+    quand elle a effectivement ete elargie."""
     win = sort_window(clip, info.get("duration"))
     if win is not None:
-        return win[0], win[1], "tri"
-    model = load_model()
-    arrival, leave = detect_window(clip, model, info, stop_event)
-    if arrival is None:
-        return None, None, "non détecté"
-    return arrival, leave, "détecté"
+        arrival, leave, how = win[0], win[1], "tri"
+    else:
+        arrival, leave = detect_window(clip, load_model(), info, stop_event)
+        if arrival is None:
+            return None, None, "non détecté"
+        how = "détecté"
+    if load_car is not None and not (stop_event is not None and stop_event.is_set()):
+        try:
+            wide = car_extent(clip, info, load_car(), arrival, leave, stop_event)
+        except Exception:   # modele voiture illisible, memoire... : on garde la fenetre du numero
+            log.exception("Suivi de la voiture impossible pour %s", Path(clip).name)
+            return arrival, leave, how
+        if wide != (arrival, leave):
+            perf.count("voiture_s_ajoutees", round((arrival - wide[0]) + (wide[1] - leave), 2))
+            arrival, leave, how = wide[0], wide[1], how + " + voiture"
+    return arrival, leave, how
 
 
 def auto_cut(index: int, arrival, leave, duration: float, margin_before: float,
              margin_after: float, intro_max: float):
-    """(debut, fin, duree de la carte) automatiques. Le 1er clip garde son
-    debut, sous la carte, jusqu'a l'arrivee (intro_max s au plus)."""
+    """(debut, fin, duree de la carte) automatiques. Le 1er clip commence
+    `intro_max` s (duree exacte de la presentation) avant l'arrivee, sous la
+    carte ; la voiture reste visible : la carte est en bas a gauche."""
     if arrival is None:
-        lead = min(intro_max, duration / 3) if index == 1 else 0.0
+        lead = min(intro_max, duration) if index == 1 else 0.0
         return 0.0, duration, lead
     end = min(duration, leave + margin_after) if duration else leave + margin_after
     if index == 1:
-        lead = min(arrival, intro_max)
-        return max(0.0, arrival - lead), end, lead
+        start = max(0.0, arrival - intro_max)
+        return start, end, min(intro_max, end - start)
     return max(0.0, arrival - margin_before), end, 0.0
 
 
+def _lazy_yolo(path):
+    """Charge le modele a la premiere demande (YOLO est lourd a importer)."""
+    box = {}
+
+    def load():
+        if "m" not in box:
+            with perf.stage("chargement_yolo"):
+                from ultralytics import YOLO
+                box["m"] = YOLO(str(path))
+        return box["m"]
+    return load
+
+
 def plan_windows(paths, model_path, margin_before=2.0, margin_after=2.0, intro_max=7.0,
-                 stop_event=None) -> list:
+                 stop_event=None, car_model_path=None) -> list:
     """Pour la page Monter (coupes a la main) : duree, passage et coupe
     automatique de chaque clip."""
     model = {}
+    load_car = _lazy_yolo(car_model_path) if car_model_path else None
 
     def load_model():
         if "m" not in model:
@@ -634,7 +830,7 @@ def plan_windows(paths, model_path, margin_before=2.0, margin_after=2.0, intro_m
         if not info:
             out.append({"path": str(path), "error": "illisible"})
             continue
-        arrival, leave, how = passage(path, info, load_model, stop_event)
+        arrival, leave, how = passage(path, info, load_model, stop_event, load_car)
         start, end, lead = auto_cut(i, arrival, leave, info["duration"], margin_before, margin_after, intro_max)
         out.append({"path": str(path), "duration": round(info["duration"], 3),
                     "arrival": None if arrival is None else round(arrival, 3),
@@ -653,19 +849,27 @@ class _FastFailed(Exception):
 
 
 def build_auto_montage(items, metadata, out_path, model_path, margin_before=2.0, margin_after=2.0,
-                       intro_max=7.0, on_event=None, stop_event=None, mode="rapide") -> bool:
+                       intro_max=7.0, on_event=None, stop_event=None, mode="rapide",
+                       car_model_path=None) -> bool:
     """Monte les clips dans l'ordre de `items` ([{"path", et en option
     "start", "end", "arrival" : coupe a la main}]) vers `out_path`."""
     rec = perf.Recorder()
     started = datetime.now()
-    stats = {"fenetres_tri": 0, "detections": 0, "coupes_main": 0, "mode_demande": mode}
+    stats = {"fenetres_tri": 0, "detections": 0, "coupes_main": 0, "mode_demande": mode,
+             "suivi_voiture": bool(car_model_path), "fenetres_elargies": 0}
     with perf.recording(rec):
         ok, enc = _build(items, metadata, Path(out_path), model_path, margin_before, margin_after,
-                         intro_max, on_event, stop_event, stats, mode if mode in MODES else "rapide")
+                         intro_max, on_event, stop_event, stats, mode if mode in MODES else "rapide",
+                         car_model_path)
     _save_measures(rec, started, items, out_path, ok, on_event,
                    {"margin_before": margin_before, "margin_after": margin_after, "intro_max": intro_max,
                     "modele": Path(model_path).name, "encodeur": enc, "analyse_ips": SCAN_FPS, **stats})
     return ok
+
+
+def _has_logo(metadata) -> bool:
+    path = (metadata or {}).get("logo")
+    return bool(path) and Path(path).is_file()
 
 
 def _manual_cut(index, item, duration, intro_max):
@@ -679,14 +883,12 @@ def _manual_cut(index, item, duration, intro_max):
     end = min(max(start + MIN_CLIP, end), duration) if duration else max(start + MIN_CLIP, end)
     lead = 0.0
     if index == 1:
-        arrival = item.get("arrival")
-        lead = (arrival - start) if isinstance(arrival, (int, float)) else (end - start) / 3
-        lead = min(max(0.0, lead), intro_max, end - start)
+        lead = min(max(0.0, intro_max), end - start)
     return start, end, lead
 
 
 def _build(items, metadata, out, model_path, margin_before, margin_after, intro_max,
-           on_event, stop_event, stats, mode):
+           on_event, stop_event, stats, mode, car_model_path=None):
     def emit(t, **kw):
         if on_event is not None:
             on_event({"type": t, **kw})
@@ -715,7 +917,9 @@ def _build(items, metadata, out, model_path, margin_before, margin_after, intro_
         with perf.stage("choix_encodeur"):
             enc = pick_encoder()
     emit("auto_step", message=f"Mode {MODE_LABELS[mode]}" +
-         (f", encodage {ENCODER_LABELS.get(enc, enc)}." if enc else " : vidéo copiée, bords réencodés pour les fondus."))
+         (f", encodage {ENCODER_LABELS.get(enc, enc)}." if enc else (
+             " : vidéo réencodée au format de la caméra pour poser le logo." if _has_logo(metadata)
+             else " : vidéo copiée, bords réencodés pour les fondus.")))
 
     work = Path(tempfile.mkdtemp(prefix="lincea_montage_"))
     model = {}
@@ -727,6 +931,8 @@ def _build(items, metadata, out, model_path, margin_before, margin_after, intro_
                 from ultralytics import YOLO
                 model["m"] = YOLO(str(model_path))
         return model["m"]
+
+    load_car = _lazy_yolo(car_model_path) if car_model_path else None
 
     try:
         # Fenetres de tous les clips d'abord (lisibles : on saute les autres).
@@ -745,16 +951,20 @@ def _build(items, metadata, out, model_path, margin_before, margin_after, intro_
                 stats["coupes_main"] += 1
                 windows[i] = (*cut, "coupe à la main")
             else:
-                if sort_window(item["path"], dur) is None:
+                if sort_window(item["path"], dur) is None or load_car is not None:
                     emit("auto_step", index=len(order) + 1, total=total, message=f"Analyse {i}/{total} : {name}")
-                arrival, leave, how = passage(item["path"], info, load_model, stop_event)
+                arrival, leave, how = passage(item["path"], info, load_model, stop_event, load_car)
                 if stopped():
                     emit("auto_stopped")
                     return False, enc
-                stats["fenetres_tri" if how == "tri" else "detections"] += 1
+                stats["fenetres_tri" if how.startswith("tri") else "detections"] += 1
+                if how.endswith("voiture"):
+                    stats["fenetres_elargies"] += 1
                 if how == "non détecté":
                     emit("auto_step", message=f"  (voiture non détectée dans {name}, clip gardé entier)")
-                label = {"tri": "passage repris du tri", "détecté": "passage détecté"}.get(how, "clip entier")
+                label = {"tri": "passage repris du tri", "détecté": "passage détecté",
+                         "tri + voiture": "passage repris du tri, élargi à la voiture",
+                         "détecté + voiture": "passage détecté, élargi à la voiture"}.get(how, "clip entier")
                 windows[i] = (*auto_cut(len(order) + 1, arrival, leave, dur, margin_before, margin_after,
                                         intro_max), label)
             order.append(i)
@@ -796,17 +1006,92 @@ def _build(items, metadata, out, model_path, margin_before, margin_after, intro_
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _render_compact(items, infos, order, windows, metadata, out, work, enc, emit, stopped):
+    """Film du mode compact : tout est reencode en 1080p 50 i/s, avec un fondu
+    ENCHAINE (DISSOLVE) entre deux passages, la carte de presentation sur le
+    debut du premier clip et le logo fixe en bas a gauche apres la presentation. Renvoie (ok, None) ; (None, None) si arrete.
+
+    Chronologie : corps du clip 1, fondu 1->2, corps du clip 2, fondu 2->3...
+    Le son suit : chaque clip couvre son corps et ses deux fondus, et les clips
+    se recouvrent de la duree des fondus (build_audio, `overlaps`)."""
+    w, h, fps = TARGET_W, TARGET_H, COMPACT_FPS
+    n = len(order)
+    spans = [windows[i][1] - windows[i][0] for i in order]
+    dissolves = [min(DISSOLVE, 0.25 * min(spans[k], spans[k + 1])) for k in range(n - 1)]
+    card_png = work / "carte.png"
+    with perf.stage("titre"):
+        logo = card.logo_assets(metadata, work, w, h)
+        card.render(metadata, card_png, w, h)
+
+    def encode(fn, *args, **kw):
+        with perf.stage("ffmpeg_segments"):
+            ok = fn(*args, enc=enc, **kw)
+        if not ok and enc != "libx264":
+            raise _HardwareFailed
+        return ok
+
+    parts, bodies, trans, audio_clips = [], [], [], []
+    for k, i in enumerate(order):
+        if stopped():
+            return None, None
+        item, name = items[i - 1], Path(items[i - 1]["path"]).name
+        start, end, lead, how = windows[i]
+        d_in = dissolves[k - 1] if k > 0 else 0.0
+        d_out = dissolves[k] if k < n - 1 else 0.0
+        emit("auto_step", index=k + 1, total=n, message=f"Clip {k + 1}/{n} : {name} ({how})")
+        if k > 0:   # fondu enchaine depuis le clip precedent
+            prev = items[order[k - 1] - 1]["path"]
+            seg = work / f"t{k:03d}.ts"
+            if not encode(encode_dissolve, prev, windows[order[k - 1]][1] - d_in, item["path"], start, d_in, seg, logo=logo) \
+                    or frame_count(seg) <= 0:
+                emit("montage_error", message=f"Fondu enchaîné impossible vers {name}.")
+                return False, None
+            frames = frame_count(seg)
+            parts.append((seg, frames / fps))
+            trans.append(frames)
+        body_a, body_b = start + d_in, end - d_out
+        first, last = k == 0, k == n - 1
+        seg = work / f"p{k + 1:03d}.ts"
+        lead_k = min(lead, body_b - body_a - 0.1) if first else 0.0
+        if not encode(encode_compact, item["path"], body_a, body_b, seg,
+                      fade_in=FADE_FILM_IN if first else 0.0, fade_out=FADE_FILM_OUT if last else 0.0,
+                      card_png=card_png if first else None, lead=lead_k, logo=logo) or frame_count(seg) <= 0:
+            emit("montage_error", message=f"Encodage impossible pour {name}.")
+            return False, None
+        frames = frame_count(seg)
+        parts.append((seg, frames / fps))
+        bodies.append(frames)
+        perf.count("secondes_montees", round(frames / fps, 2))
+
+    for k, i in enumerate(order):   # chaque clip couvre son corps et ses deux fondus
+        frames = bodies[k] + (trans[k - 1] if k > 0 else 0) + (trans[k] if k < n - 1 else 0)
+        audio_clips.append((items[i - 1]["path"], windows[i][0], frames / fps, bool(infos[i - 1].get("audio"))))
+    overlaps = [t / fps for t in trans]
+
+    emit("auto_step", message="Son : volume égalisé et fondus…")
+    with perf.stage("son"):
+        if not build_audio(audio_clips, work / "son.m4a", overlaps):
+            emit("montage_error", message="Le son du montage n'a pas pu être créé.")
+            return False, None
+    emit("auto_step", message="Assemblage final…")
+    with perf.stage("ffmpeg_assemblage"):
+        ok = concat_video(parts, work / "video.mp4") and mux(work / "video.mp4", work / "son.m4a", out)
+    return ok, None
+
+
 def _render(items, infos, order, windows, metadata, out, work, mode, enc, emit, stopped, total):
     """Rend le film. Renvoie (ok, instant du 1er raccord encode -> copie) ;
     (None, None) si arrete. Leve _FastFailed / _HardwareFailed."""
-    compact = mode == "compact"
+    if mode == "compact":
+        return _render_compact(items, infos, order, windows, metadata, out, work, enc, emit, stopped)
     ref = infos[order[0] - 1]
-    w, h = (TARGET_W, TARGET_H) if compact else (ref["width"], ref["height"])
-    fps = TARGET_FPS if compact else fps_value(ref.get("fps"))
+    w, h = ref["width"], ref["height"]
+    fps = fps_value(ref.get("fps"))
     if fps <= 0:
         raise _FastFailed("cadence inconnue")
     card_png = work / "carte.png"
     with perf.stage("titre"):
+        logo = card.logo_assets(metadata, work, w, h)
         card.render(metadata, card_png, w, h)
 
     parts, audio_clips, junction, film_t = [], [], None, 0.0
@@ -821,7 +1106,9 @@ def _render(items, infos, order, windows, metadata, out, work, mode, enc, emit, 
         fade_out = FADE_FILM_OUT if last else FADE_JOIN
         emit("auto_step", index=n, total=len(order), message=f"Clip {n}/{len(order)} : {name} ({how})")
 
-        if compact:
+        if logo is not None:
+            # Le logo reste a l'image tout le film : rien ne peut etre copie, chaque clip
+            # est reencode au format de la camera (qualite et definition d'origine).
             plan = [("enc", start, end)]
         else:
             with perf.stage("cles"):
@@ -845,25 +1132,15 @@ def _render(items, infos, order, windows, metadata, out, work, mode, enc, emit, 
                 perf.count("secondes_copiees", round(want / fps, 2))
             else:
                 head, tail = k == 0, k == len(plan) - 1
-                with perf.stage("ffmpeg_segments" if compact else "encodage_bords"):
-                    ok = encode_part(clip, a, b, info, seg, compact=compact, enc=enc,
+                with perf.stage("encodage_bords"):
+                    ok = encode_part(clip, a, b, info, seg, compact=False, enc=enc,
                                      fade_in=fade_in if head else 0.0, fade_out=fade_out if tail else 0.0,
-                                     card_png=card_png if (first and head) else None, lead=lead)
+                                     card_png=card_png if (first and head) else None, lead=lead, logo=logo)
                 if not ok:
-                    if compact and enc != "libx264":
-                        raise _HardwareFailed
-                    if not compact:
-                        raise _FastFailed(f"encodage des bords de {name}")
-                    emit("auto_step", message=f"  échec sur {name}")
-                    break
+                    raise _FastFailed(f"encodage des bords de {name}")
             frames = frame_count(seg)
             if frames <= 0:
-                if not compact:
-                    raise _FastFailed(f"morceau vide ({name})")
-                if enc != "libx264":
-                    raise _HardwareFailed
-                emit("auto_step", message=f"  échec sur {name}")
-                break
+                raise _FastFailed(f"morceau vide ({name})")
             parts.append((seg, frames / fps))
             clip_frames += frames
             if first and kind == "enc" and k == 0 and len(plan) > 1:
@@ -880,14 +1157,11 @@ def _render(items, infos, order, windows, metadata, out, work, mode, enc, emit, 
     emit("auto_step", message="Son : volume égalisé et fondus…")
     with perf.stage("son"):
         if not build_audio(audio_clips, work / "son.m4a"):
-            if not compact:
-                raise _FastFailed("son")
-            emit("montage_error", message="Le son du montage n'a pas pu être créé.")
-            return False, None
+            raise _FastFailed("son")
     emit("auto_step", message="Assemblage final…")
     with perf.stage("ffmpeg_assemblage"):
         ok = concat_video(parts, work / "video.mp4") and mux(work / "video.mp4", work / "son.m4a", out)
-    if not ok and not compact:
+    if not ok:
         raise _FastFailed("assemblage")
     return ok, junction
 

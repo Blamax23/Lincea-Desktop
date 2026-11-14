@@ -55,8 +55,11 @@ DEFAULT_SETTINGS = {
                 "margin_before": "2", "margin_after": "2", "intro_max": "7",
                 # Coupes reglees a la main, clip par clip (sinon : marges avant / apres).
                 "manual": False,
+                # Coupe sur la presence de la voiture (modele COCO), pas seulement sur la lecture du numero
+                # (active par defaut : mesure sur 40 clips, 32 -> 34 coupes parfaites).
+                "car_cut": True,
                 # « rapide » : video copiee (qualite d'origine, fichier lourd) ;
-                # « compact » : reencodee en 1080p 30 i/s (plus long, 3 a 5 x plus leger).
+                # « compact » : reencodee en 1080p 50 i/s, fondus enchaines et logo fixe (plus long, 3 a 5 x plus leger).
                 "mode": "rapide"},
 }
 

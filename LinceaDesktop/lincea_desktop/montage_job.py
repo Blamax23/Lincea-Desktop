@@ -6,7 +6,9 @@ fenetres reprises du tri, detection allegee et encodage materiel). Chaque
 clip est coupe au passage de la voiture, le premier garde son debut sous la
 carte de presentation, puis tout est assemble.
 """
+import os
 import shutil
+import sys
 from pathlib import Path
 
 from app_common import CACHE_DIR, MODELS_DIR
@@ -26,6 +28,35 @@ def resolve_model():
             if pref in m.stem.lower():
                 return m
     return models[0] if models else None
+
+
+# Modele generique (COCO : voiture, bus, camion) du suivi de la voiture. Dans
+# un dossier a part : le dossier des modeles du tri liste tout ce qu'il contient.
+CAR_MODEL_NAME = "car.pt"
+CAR_MODEL_DIRS = [Path(__file__).resolve().parent.parent / "assets" / "car"]
+if getattr(sys, "frozen", False):
+    CAR_MODEL_DIRS.insert(0, Path(getattr(sys, "_MEIPASS", ".")) / "car")
+
+
+def resolve_car_model():
+    """Modele de detection des voitures, ou None s'il n'est pas installe
+    (LINCEA_CAR_MODEL=<fichier .pt> pour en forcer un)."""
+    forced = os.environ.get("LINCEA_CAR_MODEL", "").strip()
+    if forced:
+        return Path(forced) if Path(forced).is_file() else None
+    return next((d / CAR_MODEL_NAME for d in CAR_MODEL_DIRS if (d / CAR_MODEL_NAME).is_file()), None)
+
+
+def _car_model(car_cut: bool):
+    """Modele voiture si l'option est demandee ; erreur claire s'il manque
+    (pas de repli silencieux : l'utilisateur croirait avoir la nouvelle coupe)."""
+    if not car_cut:
+        return None
+    model = resolve_car_model()
+    if model is None:
+        raise ValueError("Le modèle de détection des voitures n'est pas installé : "
+                         "désactive « Suivre la voiture » ou réinstalle l'application.")
+    return model
 
 
 def list_clips(folder: str) -> list:
@@ -115,7 +146,7 @@ def _cut(c):
 
 
 def start_montage(clips: list, metadata: dict, out_path: str, margin_before, margin_after,
-                  intro_max, mode: str = "rapide", cuts: list = None) -> Job:
+                  intro_max, mode: str = "rapide", cuts: list = None, car_cut: bool = False) -> Job:
     """cuts : None (coupes automatiques) ou, pour chaque clip, sa coupe
     reglee a la main ({"start", "end", "arrival"})."""
     if not clips:
@@ -128,6 +159,7 @@ def start_montage(clips: list, metadata: dict, out_path: str, margin_before, mar
     model = resolve_model()
     if model is None:
         raise ValueError("Aucun modèle de détection installé.")
+    car_model = _car_model(car_cut)
     out = Path(out_path)
     if out.suffix.lower() != ".mp4":
         out = out.with_suffix(".mp4")
@@ -140,26 +172,29 @@ def start_montage(clips: list, metadata: dict, out_path: str, margin_before, mar
     job.context.update({"mode": mode, "videos": len(clips), "model": model.name,
                         "margin_before": str(margin_before), "margin_after": str(margin_after),
                         "intro_max": str(intro_max), "coupes_main": sum("start" in i for i in items),
-                        "logo": bool(metadata.get("logo"))})
+                        "logo": bool(metadata.get("logo")), "suivi_voiture": car_model is not None})
     meta = {k: str(metadata.get(k) or "").strip()
             for k in ("rallye", "date", "pilote", "copilote", "monteur", "logo", "numero")}
 
     def target():
         from .montage_engine import build_auto_montage   # YOLO charge seulement si besoin
         out.parent.mkdir(parents=True, exist_ok=True)
+        extra = {"car_model_path": str(car_model)} if car_model is not None else {}
         build_auto_montage(items, meta, str(out), model_path=str(model),
                            margin_before=_num(margin_before, 2.0), margin_after=_num(margin_after, 2.0),
                            intro_max=_num(intro_max, 7.0), on_event=job.emit, stop_event=job.stop_event,
-                           mode="compact" if mode == "compact" else "rapide")
+                           mode="compact" if mode == "compact" else "rapide", **extra)
 
     job._run(target)
     return job
 
 
-def plan_windows(clips: list, margin_before, margin_after, intro_max) -> list:
+def plan_windows(clips: list, margin_before, margin_after, intro_max, car_cut: bool = False) -> list:
     """Coupe automatique de chaque clip (page Monter, coupes a la main)."""
     model = resolve_model()
     if model is None:
         raise ValueError("Aucun modèle de détection installé.")
+    car_model = _car_model(car_cut)
     from .montage_engine import plan_windows as plan
-    return plan(clips, str(model), _num(margin_before, 2.0), _num(margin_after, 2.0), _num(intro_max, 7.0))
+    extra = {"car_model_path": str(car_model)} if car_model is not None else {}
+    return plan(clips, str(model), _num(margin_before, 2.0), _num(margin_after, 2.0), _num(intro_max, 7.0), **extra)

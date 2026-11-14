@@ -429,15 +429,11 @@ dialog.ask .btn.danger { background: var(--danger); border-color: transparent; c
 .m-card-in { position: absolute; inset: 0; color: #f6f6fa; font-family: var(--f);
   background: linear-gradient(to right, rgba(8, 10, 14, 0.78) 0%, rgba(8, 10, 14, 0) 70%),
               linear-gradient(to top, rgba(8, 10, 14, 0.59) 0%, rgba(8, 10, 14, 0) 55%); }
-#m-card-logo { position: absolute; left: 7.5cqh; top: 7.5cqh; max-width: 30cqw; max-height: 16cqh; object-fit: contain; object-position: left top; }
-.m-card-badge { position: absolute; right: 7.5cqh; top: 7.5cqh; min-width: 15.4cqh; padding: 2.2cqh; border-radius: 2.2cqh; background: #e8a023; color: #111113; display: flex; flex-direction: column; align-items: center; line-height: 1; }
-.m-card-badge small { font: 600 3cqh / 1 var(--f); }
-.m-card-badge b { font: 700 10.5cqh / 1 var(--m); margin-top: 0.9cqh; }
 .m-card-txt { position: absolute; left: 7.5cqh; bottom: 9cqh; max-width: 60cqw; display: flex; flex-direction: column; }
 .m-card-head { position: relative; display: flex; flex-direction: column; margin-bottom: 3cqh; }
-.m-card-head::before { content: ""; position: absolute; left: -2.2cqh; top: 0; bottom: 0; width: 0.7cqh; background: #e8a023; }
+.m-card-head::before { content: ""; position: absolute; left: -2.2cqh; top: 0; bottom: 0; width: 0.7cqh; background: #fb1400; }
 .m-card-txt:not(:has(.m-card-crew:not(:empty))) .m-card-head { margin-bottom: 0; }
-.m-card-date { font: 600 3.2cqh / 1 var(--f); color: #e8a023; text-transform: uppercase; margin-bottom: 1.8cqh; }
+.m-card-date { font: 600 3.2cqh / 1 var(--f); color: #fb1400; text-transform: uppercase; margin-bottom: 1.8cqh; }
 #m-card-rallye { font: 700 8.5cqh / 1 var(--f); white-space: nowrap; }
 #m-card-rallye.ph { opacity: 0.55; }
 .m-card-crew { font: 500 4.2cqh / 1 var(--f); }
@@ -659,9 +655,25 @@ dialog.bench { width: min(760px, calc(100% - 48px)); max-height: calc(100% - 48p
 .bench-row .mono { font-size: 12.5px; overflow-wrap: anywhere; }
 .bench-runs { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .bench-runs li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--t1); }
+.bench-big { display: flex; flex-wrap: wrap; gap: 4px 24px; align-items: baseline; margin: 0 0 10px; }
+.bench-big > b, .bench-big > .hint { flex-basis: 100%; }
+.bench-big strong { font-size: 26px; display: block; }
 .bench-sum { margin: 0 0 8px; padding-left: 18px; display: grid; gap: 4px; }
 .bench-tw { overflow: auto; max-height: 280px; border: 1px solid var(--line, #e2e2de); border-radius: 8px; }
 .bench-t { border-collapse: collapse; width: 100%; font-size: 12.5px; }
 .bench-t th, .bench-t td { text-align: left; padding: 5px 9px; border-bottom: 1px solid var(--line, #e2e2de); white-space: nowrap; }
 .bench-t .better { color: #1a7f4b; font-weight: 600; }
 .bench-t .worse { color: var(--danger, #c4372e); font-weight: 600; }
+
+/* Noter les coupes (edition libre) */
+dialog.cutnote { width: min(860px, calc(100% - 48px)); }
+.cut-head { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+#cut-v { width: 100%; max-height: 46vh; background: #000; border-radius: 10px; }
+.cut-time { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.cut-marks, .cut-nav { display: flex; flex-wrap: wrap; gap: 8px; }
+.cut-marks kbd { margin-left: 6px; padding: 0 5px; border: 1px solid currentColor; border-radius: 4px; font-size: 11px; opacity: .7; }
+.cut-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 4px; max-height: 150px; overflow: auto; }
+.cut-list li button { width: 100%; text-align: left; padding: 4px 8px; border: 1px solid var(--line, #e2e2de); border-radius: 6px; background: none; font-size: 12px; cursor: pointer; color: inherit; }
+.cut-list li button.sel { outline: 2px solid var(--accent, #D9480F); }
+.cut-list li button.done { background: rgba(26, 127, 75, .12); }
+.cut-list li button.skip { opacity: .5; text-decoration: line-through; }

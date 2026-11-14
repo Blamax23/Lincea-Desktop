@@ -85,7 +85,21 @@ def test_report_compares_each_file_against_the_truth(runs):
     assert c["degraded"]["items"][0]["verite"] == "aucun"
     assert c["time_pct"] == 20                                       # 10 s -> 12 s par fichier
     assert any("imgsz" in k for k in rep["params"])                  # reglage different signale
-    assert benchmark.summary_lines(rep)[0].startswith("b par rapport à a")
+    lines = benchmark.summary_lines(rep)
+    assert lines[0].startswith("Réussite globale : a ") and " b " in lines[0]
+    assert any(line.startswith("b par rapport à a") for line in lines)
+
+
+def test_scores_are_percentages_global_first(runs):
+    ref, cand = runs
+    rep = benchmark.build_report(ref, [cand])
+    head = {r["label"]: r for r in rep["scores"]["headline"]}
+    ok = head["Réussite globale"]["values"]
+    assert ok[0]["total"] == 3 and ok[0]["pct"] == round(ok[0]["count"] / 3 * 100, 1)
+    assert rep["scores"]["detail"] and all(r["values"][0]["total"] for r in rep["scores"]["detail"])
+    page = benchmark.render_html(rep)
+    assert page.index("Score global") < page.index("En détail (pourcentages)") < page.index("Résultats (valeurs brutes)")
+    assert "%" in page
 
 
 def test_compare_only_common_files(runs):

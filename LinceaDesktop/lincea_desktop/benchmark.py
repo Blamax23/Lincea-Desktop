@@ -232,6 +232,58 @@ def attribute_errors(ref_dir, runs, common, labels) -> dict:
     return result
 
 
+def _ratio(k, n):
+    return {"count": k, "total": n, "pct": round(k / n * 100, 1) if n else None}
+
+
+def build_scores(runs) -> dict:
+    """Pourcentages : un score global par tri, puis le detail (fichiers, voitures, coupes).
+
+    `better` : True si plus haut = mieux, False si plus bas = mieux."""
+    headline, detail = [], []
+
+    def add(into, label, getter, better, hint=""):
+        into.append({"label": label, "better": better, "hint": hint, "values": [getter(r) for r in runs]})
+
+    add(headline, "Réussite globale", lambda r: _ratio(r["verdicts"]["juste"], r["medias"]), True,
+        "fichiers justes sans que tu aies à intervenir")
+    add(headline, "Fiabilité", lambda r: _ratio(r["verdicts"]["juste"] + r["verdicts"]["a_verifier"], r["medias"]), True,
+        "fichiers justes ou signalés à vérifier : rien de faux n'est passé inaperçu")
+    for label, key, better in (("Justes sans intervention", "juste", True),
+                               ("Envoyés à vérifier", "a_verifier", False),
+                               ("Erreurs silencieuses (mauvais numéro classé fiable)", "erreur", False),
+                               ("Voitures manquées sans alerte", "oubli", False)):
+        add(detail, f"Fichiers : {label.lower()}" if key != "erreur" else f"Fichiers : {label}",
+            lambda r, key=key: _ratio(r["verdicts"][key], r["medias"]), better)
+    add(detail, "Voitures : bon numéro, classé fiable", lambda r: _ratio(r["voitures_auto"], r["voitures"]), True)
+    add(detail, "Voitures : bon numéro, à vérifier", lambda r: _ratio(r["voitures_a_verifier"], r["voitures"]), None)
+    add(detail, "Voitures perdues (illisibles ou manquées)", lambda r: _ratio(r["voitures_perdues"], r["voitures"]), False)
+    add(detail, "Passages produits en trop (mauvais numéros douteux)",
+        lambda r: _ratio(r["fausses_pistes"], r["passages_predits"]), False)
+    if all(r["coupes"]["voitures_avec_instants"] for r in runs):
+        add(detail, "Coupes : passage retrouvé",
+            lambda r: _ratio(r["coupes"]["passage_trouve"], r["coupes"]["voitures_avec_instants"]), True)
+        add(detail, "Coupes : voiture entière dans le clip",
+            lambda r: _ratio(r["coupes"]["couvertes"], r["coupes"]["passage_trouve"]), True)
+    return {"headline": headline, "detail": detail}
+
+
+def _points(row, j):
+    """Ecart en points de pourcentage du tri j par rapport a la reference, et sa tendance."""
+    a, b = row["values"][0]["pct"], row["values"][j]["pct"]
+    if a is None or b is None:
+        return "", ""
+    d = round(b - a, 1)
+    if not d or row["better"] is None:
+        return (f"{d:+.1f}".replace(".", ",") + " pt" if d else "="), ""
+    good = (d > 0) == bool(row["better"])
+    return f"{d:+.1f}".replace(".", ",") + " pt", "better" if good else "worse"
+
+
+def _fmt_pct(v):
+    return "—" if v["pct"] is None else f"{v['pct']:.1f} %".replace(".", ",")
+
+
 def build_report(ref_dir, candidate_dirs) -> dict:
     """Compare le tri de reference (dossier corrige = verite) a un ou plusieurs autres tris."""
     ref_dir = Path(ref_dir)
@@ -333,7 +385,7 @@ def build_report(ref_dir, candidate_dirs) -> dict:
     return {
         "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
         "reference": labels[0], "labels": labels, "folders": [str(d) for d in dirs],
-        "files": len(common), "table": table, "stages": stages, "params": diff, "notes": notes,
+        "files": len(common), "scores": build_scores(runs), "table": table, "stages": stages, "params": diff, "notes": notes,
         "candidates": candidates, "causes": attribute_errors(ref_dir, runs, common, labels),
         "_runs": runs, "_common": sorted(common),
     }
@@ -343,6 +395,9 @@ def summary_lines(report) -> list:
     """Phrases de synthese, dans l'ordre d'importance (erreurs silencieuses d'abord)."""
     lines = []
     ref = report["reference"]
+    for row in report["scores"]["headline"]:
+        vals = "  ·  ".join(f"{lab} {_fmt_pct(v)}" for lab, v in zip(report["labels"], row["values"]))
+        lines.append(f"{row['label']} : {vals}")
     for c in report["candidates"]:
         sa, sb = c["silent_ref"], c["silent_cand"]
         sil = ("autant d'erreurs silencieuses" if sa == sb else
@@ -390,6 +445,7 @@ th,td{padding:8px 12px;text-align:left;border-bottom:1px solid var(--line);verti
 tr:last-child td{border-bottom:0}td.n{white-space:nowrap}.better{color:var(--ok);font-weight:600}.worse{color:var(--bad);font-weight:600}
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:13px}.note{color:var(--mut);font-size:14px}
 ul{padding-left:20px}li{margin:4px 0}.tag{font-size:12px;color:var(--mut)}
+.big{display:flex;gap:32px;flex-wrap:wrap;margin-top:8px}.pct{font-size:32px;font-weight:700}
 """
 
 
@@ -407,7 +463,31 @@ def render_html(report) -> str:
     for n in report["notes"]:
         out.append(f"<div class='card note'>⚠️ {e(n)}</div>")
 
-    out.append("<h2>Résultats</h2><table><tr><th>Critère</th>" +
+    out.append("<h2>Score global</h2><div class='scores'>")
+    for row in report["scores"]["headline"]:
+        out.append(f"<div class='card'><b>{e(row['label'])}</b><span class='note'> · {e(row['hint'])}</span>"
+                   f"<div class='big'>")
+        for j, (lab, v) in enumerate(zip(labels, row["values"])):
+            gap = ""
+            if j:
+                txt, trend = _points(row, j)
+                gap = f" <span class='{trend}'>{e(txt)}</span>" if txt else ""
+            out.append(f"<div><span class='tag'>{e(lab)}{' (réf.)' if j == 0 else ''}</span><br>"
+                       f"<span class='pct'>{e(_fmt_pct(v))}</span>{gap} "
+                       f"<span class='tag'>{v['count']}/{v['total']}</span></div>")
+        out.append("</div></div>")
+    out.append("</div><h2>En détail (pourcentages)</h2><table><tr><th>Critère</th>" +
+               "".join(f"<th>{e(lab)}{' (réf.)' if i == 0 else ''}</th>" for i, lab in enumerate(labels)) + "</tr>")
+    for row in report["scores"]["detail"]:
+        out.append(f"<tr><td>{e(row['label'])}</td>")
+        for j, v in enumerate(row["values"]):
+            txt, trend = _points(row, j) if j else ("", "")
+            gap = f" <span class='{trend}'>{e(txt)}</span>" if txt and trend else ""
+            out.append(f"<td class='n'>{e(_fmt_pct(v))} <span class='tag'>({v['count']}/{v['total']})</span>{gap}</td>")
+        out.append("</tr>")
+    out.append("</table>")
+
+    out.append("<h2>Résultats (valeurs brutes)</h2><table><tr><th>Critère</th>" +
                "".join(f"<th>{e(lab)}{' (réf.)' if i == 0 else ''}</th>" for i, lab in enumerate(labels)) + "</tr>")
     for row in report["table"]:
         out.append(f"<tr><td>{e(row['label'])}</td>")

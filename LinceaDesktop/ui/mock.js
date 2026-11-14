@@ -3,6 +3,7 @@
 (() => {
   const q = new URLSearchParams(location.search);
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  let cutSet = null;
   let queue = [];
   let running = false;
   let t0 = 0;
@@ -135,6 +136,16 @@
         "Erreurs de apex-2 corrigées par toi : 6 de lecture, 3 de détection.",
         "apex-3 : corrige 5/6 erreurs de lecture et 1/3 de détection ; 2 nouvelle(s) erreur(s) (détection 1, lecture 0, ambiguës 1)."],
       notes: [],
+      scores: {
+        headline: [
+          { label: "Réussite globale", hint: "fichiers justes sans intervention", values: [{ count: 30, total: 42, pct: 71.4 }, { count: 35, total: 42, pct: 83.3 }] },
+          { label: "Fiabilité", hint: "rien de faux n'est passé inaperçu", values: [{ count: 39, total: 42, pct: 92.9 }, { count: 41, total: 42, pct: 97.6 }] },
+        ],
+        detail: [
+          { label: "Voitures : bon numéro, classé fiable", values: [{ count: 31, total: 45, pct: 68.9 }, { count: 37, total: 45, pct: 82.2 }] },
+          { label: "Voitures perdues (illisibles ou manquées)", values: [{ count: 6, total: 45, pct: 13.3 }, { count: 3, total: 45, pct: 6.7 }] },
+        ],
+      },
       table: [
         { label: "Fichiers évalués", cells: [{ text: "42", trend: "", pct: "" }, { text: "42", trend: "", pct: "" }] },
         { label: "Justes sans intervention", cells: [{ text: "30 (71,4 %)", trend: "", pct: "" }, { text: "35 (83,3 %)", trend: "better", pct: "" }] },
@@ -143,8 +154,20 @@
       ],
     }),
     bench_open: async () => true,
+    cut_open: async (create) => {
+      if (!cutSet && !create) return { clips: [], noted: 0 };
+      cutSet = cutSet || ["12/C0001.MP4", "12/C0002.MP4", "7/C0455.MP4", "30/C1020.MP4"].map((rel, i) => ({ rel, duration: 12, night: i % 2 === 1, url: "", arrival: null, leave: null, skip: false }));
+      return { clips: cutSet, noted: 0 };
+    },
+    cut_mark: async (rel, arrival, leave, skip, tilt, engine) => {
+      const c = cutSet.find((x) => x.rel === rel); Object.assign(c, { arrival, leave, skip, tilt, engine });
+      return { clips: cutSet, noted: cutSet.filter((x) => x.skip || (x.arrival != null && x.leave != null)).length };
+    },
+    cut_evaluate: async () => { await wait(600); const s = (a, b, c, d, e) => ({ clips: 4, cut_in: a, cut_out: b, perfect: c, empty_mean: d, err_median: e });
+      return { methods: ["numero", "voiture"], evaluated: 4, noted: 4, page: "/Users/maxime/Lincea_benchmarks/coupes/x",
+        all: { numero: s(2, 3, 1, 1.4, 0.9), voiture: s(0, 1, 3, 1.9, 0.3) }, night: { numero: s(1, 2, 0, 1.2, 1.1), voiture: s(0, 1, 1, 2, 0.4) }, day: { numero: s(1, 1, 1, 1.5, 0.7), voiture: s(0, 0, 2, 1.8, 0.2) } }; },
     montage_numbers: async () => Object.keys(fs).filter((k) => !k.startsWith("_") && !k.includes("/")).sort(nk).map((n) => ({ name: n, path: `/Users/maxime/Rallyes/Tri ES1/${n}`, count: fs[n].length })),
-    montage_clips: async (path) => { const n = path.split("/").pop(); return { name: n, output: `/Users/maxime/Rallyes/Tri ES1/_MONTAGES/${n}.mp4`, clips: (fs[n] || []).map((name, i) => ({ name, path: `${path}/${name}`, duration: 14 + i * 7, thumb: scene(n) })) }; },
+    montage_clips: async (path) => { const n = path.split("/").pop(); return { name: n, car_model: true, output: `/Users/maxime/Rallyes/Tri ES1/_MONTAGES/${n}.mp4`, clips: (fs[n] || []).map((name, i) => ({ name, path: `${path}/${name}`, duration: 14 + i * 7, thumb: scene(n) })) }; },
     montage_pick_folder: async () => null,
     montage_windows: async (p) => { await wait(700); return { clips: p.clips.map((path, i) => {
       const [folder, n] = path.split("/").slice(-2); const duration = 14 + Math.max(0, (fs[folder] || []).indexOf(n)) * 7;
@@ -199,7 +222,7 @@
         review_after: false, review_model: "",
         tours_seen: q.has("tour") ? {} : { tri: true, verifier: true, "verifier-start": true, montage: true, aide: true },
         montage: { rallye: "Rallye du Mont-Blanc", date: "12 septembre 2026", monteur: "Maxime", logo: "", logo_name: "",
-          margin_before: "2", margin_after: "2", intro_max: "7", manual: q.has("manuel"), mode: "rapide" },
+          margin_before: "2", margin_after: "2", intro_max: "7", manual: q.has("manuel"), car_cut: true, mode: "rapide" },
       },
       models: [{ file: "apex-2.pt", label: "Apex 2" }, { file: "apex-2-nano.pt", label: "Apex 2 Nano" }],
       ai_models: ["Gemini 2.5 Flash", "Gemini 2.5 Pro"],

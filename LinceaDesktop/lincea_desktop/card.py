@@ -2,8 +2,8 @@
 
 Mise en page « bas de cadre » dans la direction artistique de Lincea : un
 degrade sombre a gauche (l'image reste visible), le nom du rallye en grand
-avec un filet de couleur, la date, l'equipage, le numero dans un badge en
-haut a droite, le logo en haut a gauche, le monteur en bas a droite.
+avec un filet de couleur, la date, l'equipage, le monteur en bas a droite (le logo du film est pose a part,
+apres la presentation).
 
 Toutes les mesures sont des fractions de la HAUTEUR de l'image (constantes
 L) : l'apercu de la page Monter (ui/app.css, .m-card) utilise les memes
@@ -16,8 +16,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 from . import engine_path
 
-ACCENT = (232, 160, 35)          # iris Lincea (rallye), = --iris de l'interface
-INK = (17, 17, 19)
+ACCENT = (251, 20, 0)            # rouge Adrille Rallye (--brand d'adrillerallye.com)
+INK = (28, 23, 23)
 WHITE = (246, 246, 250)
 
 # Mesures en fraction de la hauteur (meme valeurs que .m-card dans app.css).
@@ -28,8 +28,6 @@ L = {
     "title": 0.085, "title_min": 0.05, "title_w": 0.60,   # largeur max du titre : fraction de la LARGEUR
     "crew": 0.042, "crew_gap": 0.012, "crew_top": 0.03,
     "bar_x": 0.022, "bar_w": 0.007,
-    "badge_label": 0.03, "badge_num": 0.105, "badge_pad": 0.022, "badge_min_w": 0.82,
-    "logo_h": 0.16, "logo_w": 0.30,                       # logo : largeur max en fraction de la LARGEUR
     "by": 0.028,
 }
 
@@ -84,7 +82,8 @@ def _fit(draw, text, kind, size, weight, max_w, min_size):
 
 def render(metadata: dict, out_png, width: int = 1920, height: int = 1080) -> bool:
     """Ecrit la carte (PNG transparent width x height). `metadata` : rallye,
-    date, pilote, copilote, monteur, logo (chemin), numero."""
+    date, pilote, copilote, monteur. Le logo n'est pas sur la carte : le
+    montage le pose a part, en bas a gauche, une fois la presentation finie."""
     H, W = height, width
     u = lambda k: L[k] * H  # noqa: E731
     img = _gradient(W, H)
@@ -116,29 +115,6 @@ def render(metadata: dict, out_png, width: int = 1920, height: int = 1080) -> bo
         bx = x - u("bar_x")
         draw.rectangle([bx, y, bx + u("bar_w"), bar_bottom], fill=ACCENT + (255,))
 
-    # Numero (badge haut droite).
-    num = (metadata.get("numero") or "").strip()
-    if num:
-        f_lab, f_num = font("sans", u("badge_label"), 600), font("mono", u("badge_num"), 700)
-        tw = max(draw.textlength("N°", font=f_lab), draw.textlength(num, font=f_num))
-        bh = u("badge_label") + u("badge_num") + 2.4 * u("badge_pad")
-        bw = max(tw + 2 * u("badge_pad"), bh * L["badge_min_w"])   # un seul chiffre : badge pas trop etroit
-        bx1, by0 = W - u("pad"), u("pad")
-        draw.rounded_rectangle([bx1 - bw, by0, bx1, by0 + bh], radius=u("badge_pad"), fill=ACCENT + (255,))
-        cx = bx1 - bw / 2
-        draw.text((cx, by0 + u("badge_pad")), "N°", font=f_lab, fill=INK + (255,), anchor="mt")
-        draw.text((cx, by0 + u("badge_pad") * 1.4 + u("badge_label")), num, font=f_num, fill=INK + (255,), anchor="mt")
-
-    # Logo (haut gauche).
-    logo_path = metadata.get("logo")
-    if logo_path and Path(logo_path).is_file():
-        try:
-            logo = Image.open(logo_path).convert("RGBA")
-            logo.thumbnail((int(L["logo_w"] * W), int(u("logo_h"))))
-            img.alpha_composite(logo, (int(x), int(u("pad"))))
-        except OSError:
-            pass
-
     # Monteur (bas droite).
     if metadata.get("monteur"):
         draw.text((W - u("pad"), H - u("bottom")), f"Montage : {metadata['monteur']}",
@@ -148,3 +124,34 @@ def render(metadata: dict, out_png, width: int = 1920, height: int = 1080) -> bo
         return True
     except OSError:
         return False
+
+
+# ── Logo du film (montage compact) ───────────────────────────────────────────
+LOGO_SMALL_H = 0.075             # logo en bas a gauche : hauteur max, fraction de la hauteur
+LOGO_SMALL_W = 0.14              # ... et largeur max, fraction de la largeur
+LOGO_MARGIN = 0.04               # marge au bord de l'image (fraction de la hauteur)
+
+
+def logo_assets(metadata: dict, work, width: int, height: int):
+    """Prepare le logo du film : un PNG, pose fixe en bas a gauche.
+    None sans logo lisible. `x` / `y` : coin haut gauche."""
+    path = metadata.get("logo")
+    if not path or not Path(path).is_file():
+        return None
+    H, W = height, width
+    try:
+        logo = Image.open(path).convert("RGBA")
+    except OSError:
+        return None
+    small = logo.copy()
+    small.thumbnail((int(LOGO_SMALL_W * W), int(LOGO_SMALL_H * H)))
+    # Dimensions paires (yuv420p, filtres de mise a l'echelle).
+    small_w, small_h = max(2, small.width // 2 * 2), max(2, small.height // 2 * 2)
+    work = Path(work)
+    try:
+        small.resize((small_w, small_h), Image.LANCZOS).save(str(work / "logo_petit.png"))
+    except OSError:
+        return None
+    margin = LOGO_MARGIN * H
+    return {"small_png": work / "logo_petit.png",
+            "small": (small_w, small_h, round(margin), round(H - margin - small_h))}
