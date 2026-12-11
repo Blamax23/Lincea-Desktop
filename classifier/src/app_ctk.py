@@ -7,6 +7,13 @@ sidebar, aiguillage entre pages. Chaque page vit dans pages/ (classify,
 review, montage_page, help) ; les utilitaires partagés (thème, helpers
 d'app, petits widgets) vivent dans theme.py / app_common.py / widgets.py.
 """
+import multiprocessing
+
+if __name__ == "__main__":
+    # Exe compile : les processus d'analyse (sort_workers) relancent l'exe ;
+    # sans cet appel, avant tout le reste, ils rouvriraient la fenetre.
+    multiprocessing.freeze_support()
+
 import licensing
 from edition import LICENSE_REQUIRED
 from theme import F_TITLE, BRAND_RED, MUTED_HOVER

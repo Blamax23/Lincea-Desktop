@@ -8,6 +8,9 @@ paddleocr==3.7.0
 # leve "A dependency error occurred during pipeline creation" au lancement.
 paddlex[ocr]==3.7.2
 paddlepaddle==3.3.1
+# Execute les memes modeles d'OCR environ 4 fois plus vite (textes identiques).
+# Pas publie pour les Mac Intel : le moteur reste alors sur Paddle.
+onnxruntime==1.32.0; sys_platform != "darwin" or platform_machine == "arm64"
 pdfplumber==0.11.10
 google-genai==2.10.0
 # Verification de la signature Ed25519 des licences (licensing.py).

@@ -31,11 +31,11 @@ binaries = [(str(BIN / f"ffmpeg{EXT}"), "bin"), (str(BIN / f"ffprobe{EXT}"), "bi
 hiddenimports = [
     "PIL._tkinter_finder",
     # importes a la demande (dans des fonctions) : listes pour ne rien laisser au hasard
-    "engine_router", "engine", "engine_tennis", "montage", "review_ai", "startlist_parser", "ai_models",
+    "engine_router", "engine", "sort_workers", "engine_tennis", "montage", "review_ai", "startlist_parser", "ai_models",
 ] + (["clr"] if IS_WIN else []) + (["Foundation"] if IS_MAC else [])   # pythonnet (WinForms) ; pyobjc (awake.py)
 
 for pkg in ("webview", "customtkinter", "ultralytics", "paddleocr", "paddlex", "paddle",
-            "torch", "torchvision"):
+            "torch", "torchvision", "onnxruntime"):
     d, b, h = collect_all(pkg)
     datas += d
     binaries += b
@@ -44,7 +44,7 @@ for pkg in ("webview", "customtkinter", "ultralytics", "paddleocr", "paddlex", "
 for dist in ("paddlex", "paddleocr", "paddlepaddle", "beautifulsoup4", "einops", "ftfy", "imagesize",
              "Jinja2", "latex2mathml", "lxml", "opencv-contrib-python", "openpyxl", "premailer",
              "pyclipper", "pypdfium2", "python-bidi", "regex", "safetensors", "scikit-learn", "scipy",
-             "sentencepiece", "shapely", "tiktoken", "tokenizers", "pywebview"):
+             "sentencepiece", "shapely", "tiktoken", "tokenizers", "pywebview", "onnxruntime"):
     datas += copy_metadata(dist)
 
 a = Analysis(

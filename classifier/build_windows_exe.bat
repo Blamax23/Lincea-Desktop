@@ -111,6 +111,9 @@ pyinstaller ^
   --collect-all paddleocr ^
   --collect-all paddlex ^
   --collect-all paddle ^
+  --collect-all onnxruntime ^
+  --copy-metadata onnxruntime ^
+  --hidden-import sort_workers ^
   --collect-all torch ^
   --collect-all torchvision ^
   --hidden-import PIL._tkinter_finder ^

@@ -5,8 +5,14 @@ branchee sur le moteur de classifier/src.
     LINCEA_DEBUG=1 python app.py   ouvre aussi l'inspecteur web
     python app.py --autotest r.json   verifie que tout se charge, sans fenetre
 """
+import multiprocessing
 import os
 import sys
+
+if __name__ == "__main__":
+    # Exe compile : les processus d'analyse du tri (sort_workers) relancent
+    # l'exe ; sans cet appel, avant tout le reste, ils rouvriraient la fenetre.
+    multiprocessing.freeze_support()
 
 from lincea_desktop import engine_path
 

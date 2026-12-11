@@ -17,6 +17,7 @@ from paddleocr import PaddleOCR
 from ultralytics import YOLO
 
 import perf
+import sort_workers
 from fftools import FFMPEG, ffmpeg_available
 from log_setup import get_logger
 
@@ -1044,7 +1045,19 @@ def _load_yolo(model_file, cfg, emit):
     return model, infer_kwargs, yolo_imgsz_override
 
 
+def _onnx_available() -> bool:
+    try:
+        import onnxruntime  # noqa: F401  (absent sur Mac Intel et vieux macOS)
+        return True
+    except Exception:
+        return False
+
+
 def _load_ocr(ocr_choice, recognition_only, cfg, emit):
+    """Memes modeles dans les deux cas : ONNX Runtime les execute environ 4 fois
+    plus vite (textes identiques) ; Paddle reste le repli si ONNX ne peut pas
+    demarrer (paquet absent, telechargement du modele impossible...).
+    RALLYE_OCR_ENGINE=paddle force l'ancien moteur."""
     # Choix de l'OCR. "mobile" (defaut) = rapide ; "server" = plus precis mais
     # ~3-4x plus lent sur CPU. (Le Vision LLM sera branche ici plus tard.)
     if ocr_choice == "server":
@@ -1052,13 +1065,19 @@ def _load_ocr(ocr_choice, recognition_only, cfg, emit):
     else:
         det_name, rec_name = "PP-OCRv5_mobile_det", "PP-OCRv5_mobile_rec"
     emit("info", message=f"OCR : {ocr_choice}")
-    ocr = PaddleOCR(
-        text_detection_model_name=det_name,
-        text_recognition_model_name=rec_name,
-        use_doc_orientation_classify=False,
-        use_doc_unwarping=False,
-        use_textline_orientation=False,
-    )
+    if os.environ.get("RALLYE_OCR_ENGINE", "").strip().lower() != "paddle" and _onnx_available():
+        try:
+            ocr, rec = _build_ocr(det_name, rec_name, recognition_only, engine="onnxruntime")
+            cfg["_moteur_ocr"] = "onnxruntime"
+            if rec is not None:
+                cfg["rec_predictor"] = rec
+                emit("info", message="Reconnaissance seule activée (OCR plus rapide).")
+            return ocr
+        except Exception as exc:
+            log.warning("OCR ONNX impossible - repli sur Paddle", exc_info=True)
+            emit("info", message=f"OCR ONNX indisponible ({exc}) — OCR Paddle utilisé (plus lent).")
+    cfg["_moteur_ocr"] = "paddle"
+    ocr, _ = _build_ocr(det_name, rec_name, False)
     # Reconnaissance seule (option vitesse) : on saute l'etage de detection.
     if recognition_only:
         try:
@@ -1069,6 +1088,23 @@ def _load_ocr(ocr_choice, recognition_only, cfg, emit):
             emit("info", message=f"Reconnaissance seule indisponible ({exc}) — OCR complet utilisé.")
             cfg["recognition_only"] = False
     return ocr
+
+
+def _build_ocr(det_name, rec_name, recognition_only, **backend):
+    """(OCR complet, reconnaissance seule ou None) sur le moteur demande."""
+    ocr = PaddleOCR(
+        text_detection_model_name=det_name,
+        text_recognition_model_name=rec_name,
+        use_doc_orientation_classify=False,
+        use_doc_unwarping=False,
+        use_textline_orientation=False,
+        **backend,
+    )
+    rec = None
+    if recognition_only:
+        from paddleocr import TextRecognition
+        rec = TextRecognition(model_name=rec_name, **backend)
+    return ocr, rec
 
 
 def _merge_target(prev, p):
@@ -1234,12 +1270,19 @@ class _Run:
                 self.model_file, ocr_choice, recognition_only, cfg, self.emit)
         self.session["modele_yolo"] = cfg.get("_modele_yolo")
         self.session["execution_yolo"] = cfg.get("_device_yolo")
+        self.session["moteur_ocr"] = cfg.get("_moteur_ocr")
         self.session["chargement"] = self.load_perf.to_dict()
         startlist = load_startlist(startlist_path)
         if startlist:
             self.emit("info", message=f"Liste d'engagés: {len(startlist)} numéros "
                                       f"({'strict' if startlist_strict else 'bonus'})")
         return model, infer_kwargs, ocr, imgsz_override or yolo_imgsz, startlist
+
+    def on_worker_events(self, events):
+        """Messages d'une analyse faite dans un processus fils."""
+        for event in events:
+            if self.on_event is not None:
+                self.on_event(event)
 
     def list_media(self, extensions) -> list:
         """Scan RECURSIF de l'entree, en excluant le dossier de sortie (sinon,
@@ -1501,13 +1544,19 @@ def _analyze_video(run, video_file, base_name, det, sampling, stop_event, debug)
             if stop_event is not None and stop_event.is_set():
                 run.summary["stopped"] = True
                 break
+            # grab() decode sans convertir l'image ; retrieve() ne la convertit
+            # que pour les images analysees (memes pixels que read(), plus vite).
             with perf.stage("decodage"):
-                ret, frame = cap.read()
+                ret = cap.grab()
             if not ret:
                 break
             frame_index += 1
             if frame_index % skip != 0:
                 continue
+            with perf.stage("decodage"):
+                ret, frame = cap.retrieve()
+            if not ret:
+                break
 
             perf.count("images_apex")
             with perf.stage("apex"):
@@ -1841,11 +1890,6 @@ def _run_pipeline(media, input_dir, output_dir, model_path, *, frame_step, targe
     # Multi-passages : un passage peut contenir plusieurs voitures qui se
     # suivent sans trou de detection -> on autorise sa scission par numero.
     cfg["split_passages"] = multi_passage
-    model, infer_kwargs, ocr, yolo_imgsz, startlist = run.load_models(
-        cfg, ocr_choice, recognition_only, startlist_path, startlist_strict, yolo_imgsz)
-    det = {"model": model, "infer_kwargs": infer_kwargs, "imgsz": yolo_imgsz, "conf": yolo_conf,
-           "ocr": ocr, "startlist": startlist, "cfg": cfg}
-
     extensions = PHOTO_EXTENSIONS if media == "photo" else VIDEO_EXTENSIONS
     sampling = out = None
     if media != "photo":
@@ -1884,9 +1928,30 @@ def _run_pipeline(media, input_dir, output_dir, model_path, *, frame_step, targe
     })
 
     files = run.list_media(extensions)
+    queue = list(enumerate(files, start=1))
+    todo = [f for f in files if not (resume and run.rel(f) in run.done_map)]
+    workers = sort_workers.worker_count(len(todo)) if media == "video" and not debug else 1
+    if workers > 1 and not (stop_event is not None and stop_event.is_set()):
+        for position, done_file in enumerate((f for f in files if f not in set(todo)), start=1):
+            run.skip_if_done(position, done_file)
+        setup = {"loader": _load_yolo_and_ocr, "model_file": run.model_file,
+                 "ocr_choice": ocr_choice, "recognition_only": recognition_only, "cfg": cfg,
+                 "startlist_path": startlist_path, "startlist_strict": startlist_strict,
+                 "yolo_imgsz": yolo_imgsz, "yolo_conf": yolo_conf, "sampling": sampling,
+                 "output_path": run.output_path}
+        left = sort_workers.run_videos(run, todo, setup, workers, out, stop_event)
+        queue = list(enumerate(left, start=len(files) - len(left) + 1))
+        if not queue:
+            return run.finish()
+
+    model, infer_kwargs, ocr, yolo_imgsz, startlist = run.load_models(
+        cfg, ocr_choice, recognition_only, startlist_path, startlist_strict, yolo_imgsz)
+    det = {"model": model, "infer_kwargs": infer_kwargs, "imgsz": yolo_imgsz, "conf": yolo_conf,
+           "ocr": ocr, "startlist": startlist, "cfg": cfg}
+    run.session["parametres"]["yolo_imgsz"] = yolo_imgsz
     tmp_path = _make_ocr_tmp_path()
     try:
-        for index, media_file in enumerate(files, start=1):
+        for index, media_file in queue:
             if run.stop_requested(stop_event):
                 break
             if run.skip_if_done(index, media_file):

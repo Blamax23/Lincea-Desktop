@@ -7,6 +7,7 @@ lancement chez un client) fait echouer le build au lieu de partir en release.
 """
 import importlib
 import json
+import platform
 import subprocess
 import sys
 import time
@@ -50,6 +51,9 @@ def _checks():
 
     def ocr():
         _load("paddleocr")
+        if sys.platform == "win32" or platform.machine() == "arm64":
+            _load("onnxruntime")                       # sinon le tri est 4 fois plus lent
+        _load("sort_workers")
 
     def fenetre():
         _load("webview")
