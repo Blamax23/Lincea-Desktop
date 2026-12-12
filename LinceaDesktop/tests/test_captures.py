@@ -154,8 +154,11 @@ def test_offline_report_keeps_its_images(site, monkeypatch):
     reports.clear_captures()                                   # le formulaire est vide, la file garde sa copie
     monkeypatch.setenv("LINCEA_BASE_URL", site.url)
     monkeypatch.setattr(reports, "_now", lambda: 10 ** 12)
-    queue = [{k: i.get(k) for k in ("approved", "next_try", "attempts", "last_error")} for i in reports._items()]
-    assert [r["status"] for r in reports.flush(Lic())] == ["sent"], f"file d'attente : {queue}, consentement : {reports.consent_given()}"
+    avant = [{k: i.get(k) for k in ("approved", "next_try", "attempts")} for i in reports._items()]
+    maintenant = reports._now()
+    res = reports.flush(Lic())
+    apres = [{k: i.get(k) for k in ("approved", "next_try", "attempts", "last_error")} for i in reports._items()]
+    assert [r["status"] for r in res] == ["sent"], f"avant : {avant}, _now : {maintenant}, resultat : {res}, apres : {apres}, site : {site.url}"
     assert len(site.reports()[0]["images"]) == 1
 
 
