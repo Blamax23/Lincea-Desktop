@@ -145,14 +145,14 @@ def test_saved_report_is_a_readable_page_and_a_table(runs):
 
 def test_html_escapes_folder_and_model_names(runs, tmp_path):
     ref, cand = runs
-    evil = tmp_path / "<i>x"
+    evil = tmp_path / "a&b'x"   # < et > sont interdits dans un nom de dossier Windows
     evil.mkdir()
     _write_run(evil, json.loads((cand / "_MESURES.json").read_text(encoding="utf-8"))["medias"], "")
     data = json.loads((evil / "_MESURES.json").read_text(encoding="utf-8"))
     data["sessions"] = []
     (evil / "_MESURES.json").write_text(json.dumps(data), encoding="utf-8")
     page = benchmark.render_html(benchmark.build_report(ref, [evil]))
-    assert "<i>x" not in page and "&lt;i&gt;x" in page
+    assert "a&b'x" not in page and "a&amp;b&#x27;x" in page
 
 
 # ── Detection ou lecture ? ───────────────────────────────────────────────────
