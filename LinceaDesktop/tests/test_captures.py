@@ -156,9 +156,15 @@ def test_offline_report_keeps_its_images(site, monkeypatch):
     monkeypatch.setattr(reports, "_now", lambda: 10 ** 12)
     avant = [{k: i.get(k) for k in ("approved", "next_try", "attempts")} for i in reports._items()]
     maintenant = reports._now()
+    trace = []
+    vrai_items, vrai_send, vrai_remove = reports._items, reports._send_item, reports._remove
+    monkeypatch.setattr(reports, "_items", lambda: (lambda r: (trace.append(f"_items -> {len(r)}"), r)[1])(vrai_items()))
+    monkeypatch.setattr(reports, "_send_item", lambda *a, **k: (lambda r: (trace.append(f"_send_item -> {r}"), r)[1])(vrai_send(*a, **k)))
+    monkeypatch.setattr(reports, "_remove", lambda i: (trace.append(f"_remove {i[:6]}"), vrai_remove(i))[1])
     res = reports.flush(Lic())
+    monkeypatch.undo() if False else None
     apres = [{k: i.get(k) for k in ("approved", "next_try", "attempts", "last_error")} for i in reports._items()]
-    assert [r["status"] for r in res] == ["sent"], f"avant : {avant}, _now : {maintenant}, resultat : {res}, apres : {apres}, site : {site.url}"
+    assert [r["status"] for r in res] == ["sent"], f"avant : {avant}, _now : {maintenant}, resultat : {res}, apres : {apres}, trace : {trace}"
     assert len(site.reports()[0]["images"]) == 1
 
 
