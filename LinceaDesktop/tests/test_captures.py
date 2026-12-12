@@ -154,17 +154,13 @@ def test_offline_report_keeps_its_images(site, monkeypatch):
     reports.clear_captures()                                   # le formulaire est vide, la file garde sa copie
     monkeypatch.setenv("LINCEA_BASE_URL", site.url)
     monkeypatch.setattr(reports, "_now", lambda: 10 ** 12)
-    avant = [{k: i.get(k) for k in ("approved", "next_try", "attempts")} for i in reports._items()]
-    maintenant = reports._now()
-    trace = []
-    vrai_items, vrai_send, vrai_remove = reports._items, reports._send_item, reports._remove
-    monkeypatch.setattr(reports, "_items", lambda: (lambda r: (trace.append(f"_items -> {len(r)}"), r)[1])(vrai_items()))
-    monkeypatch.setattr(reports, "_send_item", lambda *a, **k: (lambda r: (trace.append(f"_send_item -> {r}"), r)[1])(vrai_send(*a, **k)))
-    monkeypatch.setattr(reports, "_remove", lambda i: (trace.append(f"_remove {i[:6]}"), vrai_remove(i))[1])
-    res = reports.flush(Lic())
-    monkeypatch.undo() if False else None
-    apres = [{k: i.get(k) for k in ("approved", "next_try", "attempts", "last_error")} for i in reports._items()]
-    assert [r["status"] for r in res] == ["sent"], f"avant : {avant}, _now : {maintenant}, resultat : {res}, apres : {apres}, trace : {trace}"
+    # Une boucle d'envoi en arriere-plan (creee par l'API d'un test precedent, toujours
+    # vivante) peut passer avant ce flush, surtout sous Windows ou la suite est lente :
+    # peu importe qui envoie, le rapport doit partir une fois, avec sa capture.
+    statuses = [r["status"] for r in reports.flush(Lic())]
+    assert statuses in (["sent"], [])
+    assert reports._items() == []
+    assert len(site.reports()) == 1
     assert len(site.reports()[0]["images"]) == 1
 
 
