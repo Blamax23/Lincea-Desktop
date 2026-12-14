@@ -112,6 +112,10 @@ OCR_MAX_BBOX_RATIO = 20       # ratio largeur/hauteur au-dela -> bbox aberrante
 # Crucial pour les petits crops (numero lointain ~30px), sinon l'etage de
 # detection de PaddleOCR ne trouve aucune zone de texte -> 0 lecture.
 OCR_UPSCALE_TARGET_PX = 160.0
+# Elargissement horizontal avant lecture : les chiffres etroits des plaques sont
+# mal lus par PP-OCR (7 et 11 lus "1", avec assurance). Mesure sur 195 videos :
+# 186 justes / 1 fausse, contre 180 / 7 sans. 2.2 est trop (370 lu "70").
+OCR_STRETCH_X = 1.6
 OCR_UPSCALE_MIN_SCALE = 2.0
 OCR_UPSCALE_MAX_SCALE = 6.0
 OCR_PAD_MIN_PX = 8            # marge mini autour du crop redimensionne
@@ -189,6 +193,8 @@ def build_ocr_variants(crop, fast=False):
     # ("Tensor holds no memory"). On rejette / on assainit avant tout traitement.
     if h < OCR_MIN_CROP_PX or w < OCR_MIN_CROP_PX:
         return []
+    crop = cv2.resize(crop, None, fx=OCR_STRETCH_X, fy=1.0, interpolation=cv2.INTER_CUBIC)
+    h, w = crop.shape[:2]
     ratio = max(h, w) / max(1, min(h, w))
     if ratio > OCR_MAX_BBOX_RATIO:  # bbox aberrante, pas un numero exploitable
         return []
