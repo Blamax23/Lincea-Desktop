@@ -43,6 +43,9 @@ DEFAULT_SETTINGS = {
     "startlist_path": "", "startlist_name": "", "startlist_strict": False,
     "adv": {k: d for k, (_t, d) in ADVANCED.items()},
     "early_accept": False, "fast_variants": False, "enable_detection": False, "debug": False,
+    # Videos analysees en meme temps : "auto" (le moteur decide selon le processeur et la
+    # memoire) ou "1" a "4".
+    "workers": "auto",
     "multi_passage": False, "passage_gap": "2.0", "passage_min_frames": "2",
     "video_margin": "5.0",
     "review_after": False, "review_model": "",
@@ -93,6 +96,30 @@ def save_settings(settings: dict) -> None:
                                  encoding="utf-8")
     except Exception:
         log.exception("Echec ecriture des reglages (%s)", SETTINGS_FILE)
+
+
+# ── Parallelisme ─────────────────────────────────────────────────────────────
+WORKERS_CHOICES = ("1", "2", "3", "4")
+_UNSET = object()
+_workers_env_before = _UNSET
+
+
+def apply_workers(value) -> None:
+    """Regle le nombre de videos analysees en meme temps pour le prochain tri.
+
+    Le moteur lit RALLYE_WORKERS (voir sort_workers.worker_count) : une valeur
+    "1" a "4" la force ; "auto" (ou toute autre valeur) rend la main au moteur,
+    ou a la valeur imposee de l'exterieur avant le lancement de l'application."""
+    global _workers_env_before
+    if _workers_env_before is _UNSET:
+        _workers_env_before = os.environ.get("RALLYE_WORKERS")
+    choice = str(value or "auto").strip()
+    if choice in WORKERS_CHOICES:
+        os.environ["RALLYE_WORKERS"] = choice
+    elif _workers_env_before is None:
+        os.environ.pop("RALLYE_WORKERS", None)
+    else:
+        os.environ["RALLYE_WORKERS"] = _workers_env_before
 
 
 # ── Modeles ──────────────────────────────────────────────────────────────────
@@ -299,6 +326,7 @@ def start_sort(settings: dict, gpu: str, ram_gb=None) -> Job:
 
     def target():
         out.mkdir(parents=True, exist_ok=True)
+        apply_workers(settings.get("workers"))
         if review and not has_ai_key():
             job.emit({"type": "info", "message": "Attention : review IA cochée mais aucune clé "
                                                  "IA configurée — la review sera ignorée."})

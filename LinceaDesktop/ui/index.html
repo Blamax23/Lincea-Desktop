@@ -231,6 +231,15 @@
                 </div>
                 <div class="sub-block">
                   <p class="sub-h">Vitesse</p>
+                  <div class="fld v-only"><label for="a-workers">Vidéos traitées en même temps</label>
+                    <select id="a-workers" name="workers">
+                      <option value="auto">Automatique (recommandé)</option>
+                      <option value="1">Une seule à la fois</option>
+                      <option value="2">2 en même temps</option>
+                      <option value="3">3 en même temps</option>
+                      <option value="4">4 en même temps</option>
+                    </select>
+                    <span class="hint">plus il y en a, plus c'est rapide, mais plus l'ordinateur est sollicité (mémoire et processeur) ; une seule à la fois si l'ordinateur peine</span></div>
                   <div class="checks col">
                     <label class="chk line v-only"><input type="checkbox" name="early_accept"><span><b>Arrêt anticipé</b><small>arrête de lire une voiture dès que son numéro est évident</small></span></label>
                     <label class="chk line"><input type="checkbox" name="fast_variants"><span><b>Variantes de lecture réduites</b><small>2 lectures par image au lieu de 4 : plus rapide, un peu moins sûr</small></span></label>

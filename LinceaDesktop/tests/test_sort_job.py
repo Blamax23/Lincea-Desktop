@@ -1,5 +1,6 @@
 """Page Trier, cote Python : traduction des reglages (identique a l'app
 actuelle), lancement d'un tri et relecture des evenements par l'interface."""
+import os
 import time
 
 import pytest
@@ -140,3 +141,59 @@ def test_api_reports_errors_instead_of_raising(folders):
     api = Api()
     assert "entrée" in api.start_sort({"input_dir": ""})["error"]
     assert api.open_folder("/n/existe/pas") == {"error": "Dossier introuvable."}
+
+
+@pytest.fixture(autouse=True)
+def _fresh_workers_memory(monkeypatch):
+    """La valeur d'origine de RALLYE_WORKERS est memorisee une fois par lancement de l'application."""
+    monkeypatch.setattr(sort_job, "_workers_env_before", sort_job._UNSET)
+
+
+def _run_sort_and_read_workers(folders, monkeypatch, **kw):
+    """Lance un tri (moteur remplace) et renvoie RALLYE_WORKERS tel que le moteur le voit."""
+    inp, out = folders
+    seen = {}
+
+    def fake_pipeline(on_event, stop_event, media_mode, **_kw):
+        seen["workers"] = os.environ.get("RALLYE_WORKERS")
+        on_event({"type": "finished", "summary": {"processed": 0, "elapsed_seconds": 1.0}})
+
+    import engine_router
+    monkeypatch.setattr(engine_router, "run_pipeline_for_model", fake_pipeline)
+    monkeypatch.setattr(sort_job, "load_timing_stats", lambda: {})
+    monkeypatch.setattr(sort_job, "save_timing_stats", lambda s: None)
+    monkeypatch.setattr(sort_job, "Awake", lambda *_a: type("K", (), {"start": lambda s: None, "stop": lambda s: None})())
+    api = Api()
+    assert api.start_sort(_settings(inp, out, **kw)) == {"ok": True}
+    deadline = time.time() + 5
+    while time.time() < deadline and "workers" not in seen:
+        time.sleep(0.02)
+    while api.poll()["running"] and time.time() < deadline:
+        time.sleep(0.02)
+    return seen["workers"]
+
+
+def test_workers_setting_defaults_to_automatic():
+    assert sort_job.load_settings()["workers"] == "auto"
+
+
+def test_one_video_at_a_time_is_passed_to_the_engine(folders, monkeypatch):
+    monkeypatch.delenv("RALLYE_WORKERS", raising=False)
+    assert _run_sort_and_read_workers(folders, monkeypatch, workers="1") == "1"
+
+
+def test_automatic_leaves_the_engine_to_decide(folders, monkeypatch):
+    monkeypatch.delenv("RALLYE_WORKERS", raising=False)
+    # Un tri a 1 puis un tri automatique : le second ne doit pas heriter du 1.
+    assert _run_sort_and_read_workers(folders, monkeypatch, workers="1") == "1"
+    assert _run_sort_and_read_workers(folders, monkeypatch, workers="auto") is None
+
+
+def test_automatic_keeps_a_value_forced_from_outside(folders, monkeypatch):
+    monkeypatch.setenv("RALLYE_WORKERS", "3")
+    assert _run_sort_and_read_workers(folders, monkeypatch, workers="auto") == "3"
+
+
+def test_unknown_workers_value_means_automatic(folders, monkeypatch):
+    monkeypatch.delenv("RALLYE_WORKERS", raising=False)
+    assert _run_sort_and_read_workers(folders, monkeypatch, workers="beaucoup") is None
